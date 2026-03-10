@@ -1,0 +1,217 @@
+---
+title: "Sync Email Verification"
+description: "Sync LogTo's email verification state into the database. Call this after the user clicks the verification link in LogTo."
+openapi: "POST /api/v1/account/email/verify"
+---
+
+## Overview
+
+This endpoint syncs LogTo's email verification state into the AFP database. It does **not** send a verification email — that is LogTo's responsibility. Instead, it reads the `email_verified` claim from the current JWT and updates `User.is_email_verified` in the database.
+
+The operation is **idempotent**: if `is_email_verified` is already `true`, the endpoint returns the user without any database write.
+
+---
+
+## Why This Endpoint Exists
+
+LogTo is the source of truth for email verification. When a user verifies their email in LogTo, that information lives in LogTo's store. The AFP database has its own `is_email_verified` flag that needs to be explicitly synced.
+
+The AFP API does not poll LogTo for changes. Sync happens when you call this endpoint with a fresh JWT that contains `email_verified: true`.
+
+---
+
+## Service Logic
+
+<Steps>
+  <Step title="Load user from DB">
+    The `get_current_user_db` dependency validates the JWT and returns the `User` row. The JWT's `email_verified` claim is extracted alongside the user.
+  </Step>
+  <Step title="Check email_verified claim">
+    Reads `email_verified` from the JWT claims.
+
+    If `email_verified` is falsy (missing, `false`, or `null`): raises `ValueError("Email is not verified in your current session. Please verify your email first.")` → returns `401`.
+
+    If `email_verified` is `true`: proceeds.
+  </Step>
+  <Step title="Idempotency check">
+    If `user.is_email_verified` is already `True`: skip the write entirely and return the user as-is. Safe to call multiple times.
+  </Step>
+  <Step title="Update DB">
+    ```python
+    user.is_email_verified = True
+    user.updated_at = datetime.utcnow()
+    # save to account.users
+    ```
+  </Step>
+  <Step title="Log audit event">
+    ```python
+    AccountEvent(type="email_verified", user_id=user.id)
+    ```
+  </Step>
+  <Step title="Return updated user">
+    Returns the full `UserResponse` with `is_email_verified: true`.
+  </Step>
+</Steps>
+
+---
+
+## The Complete Email Verification Flow
+
+Email verification involves both LogTo and the AFP API. Here is the full sequence:
+
+<Steps>
+  <Step title="User registers">
+    `POST /account/register` creates the user with `is_email_verified: false`.
+  </Step>
+  <Step title="Trigger LogTo email verification">
+    Your app triggers the email verification flow in LogTo. This can be done via:
+    - The LogTo dashboard (manual)
+    - LogTo's SDK (trigger the verification email programmatically)
+    - LogTo's Management API
+
+    LogTo sends a verification link to the user's email.
+  </Step>
+  <Step title="User clicks the link">
+    The user opens the email and clicks the LogTo verification link. LogTo marks the email as verified in its own store.
+  </Step>
+  <Step title="App gets a fresh JWT">
+    On the next sign-in or token refresh, the LogTo JWT contains `email_verified: true`.
+
+    ```javascript
+    // Decode the JWT to check
+    const payload = parseJwt(token);
+    console.log(payload.email_verified); // true
+    ```
+  </Step>
+  <Step title="Call POST /account/email/verify">
+    Call this endpoint with the fresh JWT to sync the state to the AFP database.
+
+    ```javascript
+    if (payload.email_verified && !user.is_email_verified) {
+      await fetch("/api/v1/account/email/verify", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+    }
+    ```
+  </Step>
+  <Step title="DB is synced">
+    `GET /account/me` now returns `is_email_verified: true`.
+  </Step>
+</Steps>
+
+---
+
+## When to Call This Endpoint
+
+The best trigger is detecting a mismatch between the JWT and the database:
+
+```javascript
+async function syncEmailVerificationIfNeeded(token, user) {
+  // Decode the JWT to check the email_verified claim
+  const jwtPayload = parseJwt(token);
+
+  // If JWT says verified but DB says not verified, sync
+  if (jwtPayload.email_verified === true && !user.is_email_verified) {
+    const response = await fetch("/api/v1/account/email/verify", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    return await response.json();
+  }
+
+  return user; // No sync needed
+}
+```
+
+Call this:
+- On every app launch, after loading the user profile with `GET /account/me`
+- After a token refresh, when the JWT may have a newly updated `email_verified` claim
+- In an onboarding checklist when you detect `is_email_verified: false`
+
+---
+
+## Examples
+
+<CodeGroup>
+```bash curl
+# Must use a JWT that has email_verified: true in its claims
+curl -X POST https://api.mdadda.com/api/v1/account/email/verify \
+  -H "Authorization: Bearer YOUR_FRESH_JWT_WITH_EMAIL_VERIFIED_TRUE"
+```
+
+```javascript JavaScript
+const response = await fetch(
+  "https://api.mdadda.com/api/v1/account/email/verify",
+  {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+  }
+);
+
+if (!response.ok) {
+  const error = await response.json();
+  if (error.detail.includes("not verified in your current session")) {
+    // The JWT still has email_verified: false
+    // Prompt the user to check their email and verify in LogTo
+    showBanner("Please click the verification link in your email first.");
+  }
+} else {
+  const user = await response.json();
+  console.log("Email verified:", user.is_email_verified); // true
+}
+```
+
+```python Python
+import httpx
+
+response = httpx.post(
+    "https://api.mdadda.com/api/v1/account/email/verify",
+    headers={"Authorization": f"Bearer {fresh_token_with_email_verified_true}"},
+)
+
+if response.status_code == 401:
+    print("JWT email_verified is false — user needs to verify in LogTo first")
+else:
+    user = response.json()
+    print(f"is_email_verified: {user['is_email_verified']}")  # True
+```
+</CodeGroup>
+
+### Success Response (200 OK)
+
+```json
+{
+  "id": "018f2e1a-2b3c-7d4e-8f9a-0b1c2d3e4f5a",
+  "email": "ada@example.com",
+  "is_email_verified": true,
+  "is_phone_verified": false,
+  "role": "house_holder",
+  "updated_at": "2024-06-01T10:45:00Z"
+}
+```
+
+---
+
+## Idempotency
+
+Calling this endpoint when `is_email_verified` is already `true` is safe:
+- No database write occurs
+- No duplicate `email_verified` event is logged
+- Returns the existing user as-is
+
+```javascript
+// This is safe to call on every app launch — no harm in re-syncing
+await syncEmailVerificationIfNeeded(token, user);
+```
+
+---
+
+## Errors
+
+| HTTP | `detail` | Cause | Fix |
+|------|----------|-------|-----|
+| `401` | `Email is not verified in your current session. Please verify your email first.` | JWT's `email_verified` claim is `false` or absent | User must complete LogTo's email verification flow; get a fresh JWT |
+| `401` | Auth errors | Invalid/expired JWT | Refresh or re-acquire token |

@@ -1,0 +1,174 @@
+---
+title: "List Waitlist"
+description: "List all agent waitlist applications. Admin only. Returns all entries newest first."
+openapi: "GET /api/v1/account/waitlist"
+---
+
+## Overview
+
+Returns all agent waitlist entries across all statuses (`pending`, `approved`, `rejected`), ordered by submission time descending (newest first). Designed for internal admin review workflows.
+
+**Access control:** requires `role=admin`. Any other role returns `403 Forbidden`.
+
+---
+
+## Service Logic
+
+The `waitlist_list_for_admin` service calls `AgentWaitlistRepository.list_all`:
+
+```sql
+SELECT *
+FROM account.agent_waitlist
+ORDER BY submitted_at DESC
+```
+
+No pagination. No status filter. All entries are returned. If you need to filter by status in your admin interface, do so client-side or request a query parameter be added in a future API version.
+
+---
+
+## Response Fields
+
+An array of `AgentWaitlistResponse` objects. Returns `[]` if no agents have applied.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `id` | `UUID` | Use this in `PATCH /account/waitlist/{id}` to approve or reject |
+| `user_id` | `UUID` | The agent's internal user ID |
+| `agency_name` | `string \| null` | Agency name submitted by the agent |
+| `years_in_business` | `integer \| null` | Years operating |
+| `approximate_helper_count` | `integer \| null` | Approximate helpers managed |
+| `coverage_areas` | `array \| null` | JSONB list of coverage area objects |
+| `referral_source` | `string \| null` | How they found the platform |
+| `status` | `string` | `pending`, `approved`, or `rejected` |
+| `appointment_booked_at` | `datetime \| null` | Interview/appointment timestamp, set by admin |
+| `appointment_url` | `string \| null` | Meeting URL, set by admin |
+| `admin_notes` | `string \| null` | Internal review notes |
+| `submitted_at` | `datetime` | Entry creation timestamp |
+| `updated_at` | `datetime` | Last update |
+| `reviewed_at` | `datetime \| null` | When the admin made their decision |
+
+---
+
+## Examples
+
+<CodeGroup>
+```bash curl
+curl https://api.mdadda.com/api/v1/account/waitlist \
+  -H "Authorization: Bearer ADMIN_JWT"
+```
+
+```javascript JavaScript
+const response = await fetch(
+  "https://api.mdadda.com/api/v1/account/waitlist",
+  {
+    headers: { Authorization: `Bearer ${adminToken}` },
+  }
+);
+
+const entries = await response.json();
+
+// Separate by status for your admin UI
+const pending = entries.filter((e) => e.status === "pending");
+const approved = entries.filter((e) => e.status === "approved");
+const rejected = entries.filter((e) => e.status === "rejected");
+
+console.log(`Pending: ${pending.length}`);
+console.log(`Approved: ${approved.length}`);
+console.log(`Rejected: ${rejected.length}`);
+```
+
+```python Python
+import httpx
+
+response = httpx.get(
+    "https://api.mdadda.com/api/v1/account/waitlist",
+    headers={"Authorization": f"Bearer {admin_token}"},
+)
+response.raise_for_status()
+entries = response.json()
+
+pending = [e for e in entries if e["status"] == "pending"]
+print(f"Pending applications: {len(pending)}")
+
+for entry in pending:
+    print(f"- {entry['agency_name'] or 'No agency name'} (ID: {entry['id']})")
+    print(f"  Submitted: {entry['submitted_at']}")
+    print(f"  Helpers: {entry['approximate_helper_count']}")
+```
+</CodeGroup>
+
+### Response
+
+```json
+[
+  {
+    "id": "040c5d6e-7f8a-9b0c-1d2e-3f4a5b6c7d8e",
+    "user_id": "018f2e1a-2b3c-7d4e-8f9a-0b1c2d3e4f5a",
+    "agency_name": "Nairobi Domestic Staffing Ltd",
+    "years_in_business": 7,
+    "approximate_helper_count": 150,
+    "coverage_areas": [
+      {"city": "Nairobi", "region": "Nairobi County"}
+    ],
+    "referral_source": "Google Search",
+    "status": "pending",
+    "appointment_booked_at": null,
+    "appointment_url": null,
+    "admin_notes": null,
+    "submitted_at": "2024-06-01T10:30:00Z",
+    "updated_at": "2024-06-01T10:30:00Z",
+    "reviewed_at": null
+  },
+  {
+    "id": "051d6e7f-8a9b-0c1d-2e3f-4a5b6c7d8e9f",
+    "user_id": "029a3b4c-5d6e-7f8a-9b0c-1d2e3f4a5b6c",
+    "agency_name": "Mombasa Helpers Agency",
+    "years_in_business": 3,
+    "approximate_helper_count": 45,
+    "coverage_areas": [
+      {"city": "Mombasa", "region": "Mombasa County"}
+    ],
+    "referral_source": "Word of mouth",
+    "status": "approved",
+    "appointment_booked_at": "2024-05-15T09:00:00Z",
+    "appointment_url": "https://cal.com/mdadda/agent-review",
+    "admin_notes": "Verified references. Good fit for coastal region.",
+    "submitted_at": "2024-05-01T08:00:00Z",
+    "updated_at": "2024-05-15T11:00:00Z",
+    "reviewed_at": "2024-05-15T11:00:00Z"
+  }
+]
+```
+
+---
+
+## Admin Review Workflow
+
+<Steps>
+  <Step title="List all applications">
+    Call `GET /account/waitlist` to see all entries. Focus on those with `status=pending`.
+  </Step>
+  <Step title="Review each application">
+    For each pending entry, examine:
+    - `agency_name` — is this a real business?
+    - `years_in_business` — experience level
+    - `approximate_helper_count` — size of operation
+    - `coverage_areas` — geographic fit for the platform
+    - `referral_source` — acquisition channel
+  </Step>
+  <Step title="Approve or reject">
+    Call `PATCH /account/waitlist/{id}` with `{"status": "approved"}` or `{"status": "rejected"}` and optional `admin_notes`.
+  </Step>
+  <Step title="Track decisions">
+    `reviewed_at` and `admin_notes` are set on approval/rejection. The `reviewed_by_user_id` is stored internally (not in this response) for attribution.
+  </Step>
+</Steps>
+
+---
+
+## Errors
+
+| HTTP | `detail` | Cause |
+|------|----------|-------|
+| `403` | `Forbidden` | Caller's role is not `admin` |
+| `401` | Auth errors | Invalid/expired JWT or inactive account |

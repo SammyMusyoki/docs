@@ -1,97 +1,76 @@
 ---
-title: "Introduction"
-description: "Welcome to the new home for your documentation"
+title: "Mdadda AFP API"
+description: "Academy First Pivot — the API powering Kenya's house helper marketplace"
 ---
 
-## Setting up
+## Welcome
 
-Get your documentation site up and running in minutes.
+The Mdadda AFP API connects house helpers, households, and agents across East Africa. It is a FastAPI-based REST API that handles user accounts, authentication, device management, and the agent waitlist system.
 
 <Card
-  title="Start here"
+  title="Make your first API call"
   icon="rocket"
   href="/quickstart"
   horizontal
 >
-  Follow our three step quickstart guide.
+  Get a token, register a user, and call `GET /account/me` in under five minutes.
 </Card>
 
-## Make it yours
-
-Design a docs site that looks great and empowers your users.
+## What the API does
 
 <Columns cols={2}>
   <Card
-    title="Edit locally"
-    icon="pen-to-square"
-    href="/development"
+    title="Authentication"
+    icon="shield-check"
+    href="/api-reference/authentication"
   >
-    Edit your docs locally and preview them in real time.
+    LogTo-powered JWT authentication. Validate tokens, resolve users, and manage sessions.
   </Card>
   <Card
-    title="Customize your site"
-    icon="palette"
-    href="/essentials/settings"
+    title="Account management"
+    icon="user"
+    href="/api-reference/account/register"
   >
-    Customize the design and colors of your site to match your brand.
-  </Card>
-    <Card
-    title="Set up navigation"
-    icon="map"
-    href="/essentials/navigation"
-  >
-    Organize your docs to help users find what they need and succeed with your product.
+    Register users, update profiles, soft delete accounts, and sync email verification status.
   </Card>
   <Card
-    title="API documentation"
-    icon="terminal"
-    href="/api-reference/introduction"
+    title="OTP verification"
+    icon="key"
+    href="/api-reference/account/otp-send"
   >
-    Auto-generate API documentation from OpenAPI specifications.
+    Send and verify one-time passwords via email (primary) or SMS (secondary).
+  </Card>
+  <Card
+    title="Device management"
+    icon="mobile"
+    href="/api-reference/account/devices-list"
+  >
+    Register devices, list active sessions, and revoke individual device sessions.
+  </Card>
+  <Card
+    title="Password reset"
+    icon="lock"
+    href="/api-reference/account/password-reset-request"
+  >
+    Email-based OTP password reset flow — no Firebase, no magic links.
+  </Card>
+  <Card
+    title="Agent waitlist"
+    icon="list-check"
+    href="/api-reference/account/waitlist-submit"
+  >
+    Agents apply to join the platform. Admins approve or reject applications.
   </Card>
 </Columns>
 
-## Create beautiful pages
+## Base URLs
 
-Everything you need to create world-class documentation.
+| Environment | URL |
+|-------------|-----|
+| Production  | `https://api.mdadda.com/api/v1` |
+| Staging     | `https://staging-api.mdadda.com/api/v1` |
+| Local dev   | `http://localhost:8000/api/v1` |
 
-<Columns cols={2}>
-  <Card
-    title="Write with MDX"
-    icon="pen-fancy"
-    href="/essentials/markdown"
-  >
-    Use MDX to style your docs pages.
-  </Card>
-  <Card
-    title="Code samples"
-    icon="code"
-    href="/essentials/code"
-  >
-    Add sample code to demonstrate how to use your product.
-  </Card>
-  <Card
-    title="Images"
-    icon="image"
-    href="/essentials/images"
-  >
-    Display images and other media.
-  </Card>
-  <Card
-    title="Reusable snippets"
-    icon="recycle"
-    href="/essentials/reusable-snippets"
-  >
-    Write once and reuse across your docs.
-  </Card>
-</Columns>
+## Need help?
 
-## Need inspiration?
-
-<Card
-  title="See complete examples"
-  icon="stars"
-  href="https://mintlify.com/customers"
->
-  Browse our showcase of exceptional documentation sites.
-</Card>
+Email the engineering team at [developers@mdadda.com](mailto:developers@mdadda.com).

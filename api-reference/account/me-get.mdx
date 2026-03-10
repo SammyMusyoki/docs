@@ -1,0 +1,232 @@
+---
+title: "Get Profile"
+description: "Return the current authenticated user's full profile from the database — the canonical source of truth."
+openapi: "GET /api/v1/account/me"
+---
+
+## Overview
+
+Returns the full `User` row for the authenticated user from `account.users`. This is the **canonical source of truth** for all profile data. It reflects the actual database state — including fields that may differ from what the JWT carries.
+
+Use this endpoint whenever you render user profile UI, check verification flags, or need the authoritative role.
+
+---
+
+## Service Logic
+
+The `get_current_user_db` FastAPI dependency runs on every `/account/*` request:
+
+1. Validates the JWT via JWKS (same as all authenticated endpoints)
+2. Queries `account.users WHERE logto_uid = sub`
+3. If no row found: returns `401`
+4. If `is_active = false`: returns `401`
+5. Returns the `User` object to the route handler
+
+The route handler then calls `UserResponse.model_validate(user)` and returns the Pydantic response model directly.
+
+---
+
+## Response Fields
+
+Every field in the `UserResponse` schema is documented here:
+
+<AccordionGroup>
+  <Accordion title="id — UUID">
+    The internal database UUID for this user. Use `logto_uid` as your primary external key in most cases, since `id` is opaque to LogTo. `id` is needed as the foreign key for device records and waitlist entries.
+  </Accordion>
+
+  <Accordion title="logto_uid — string">
+    The JWT `sub` claim value — the LogTo-assigned user identifier. This is what uniquely ties the LogTo identity to the AFP user row. Use this when referencing the user from LogTo's Management API.
+  </Accordion>
+
+  <Accordion title="email — string">
+    The user's registered email address. Set from the JWT `email` claim at registration. Can be updated via `PATCH /account/me`.
+
+    **Important:** updating `email` via `PATCH /account/me` only changes the database record. The JWT still carries the original email until the user gets a new token from LogTo. If the JWT and DB emails diverge, always use the DB email (from this endpoint) as the source of truth — for example, when sending OTP emails.
+  </Accordion>
+
+  <Accordion title="username — string | null">
+    Optional display name. Not currently set by the API. Reserved for future use.
+  </Accordion>
+
+  <Accordion title="first_name / last_name — string">
+    Set from `given_name` / `family_name` JWT claims at registration. Both fall back to `"User"` / `"Account"` if the claims are missing. Updatable via `PATCH /account/me`.
+  </Accordion>
+
+  <Accordion title="dob — string | null">
+    Date of birth in `YYYY-MM-DD` format. Not set at registration. Updatable via `PATCH /account/me`.
+  </Accordion>
+
+  <Accordion title="nationality — string | null">
+    Free-text nationality string. Not set at registration. Updatable via `PATCH /account/me`.
+  </Accordion>
+
+  <Accordion title="role — string">
+    The user's platform role: `house_helper`, `house_holder`, `agent`, or `admin`. **Set at registration and permanent.** Cannot be changed via the API.
+
+    This is the authoritative role — it always reflects the database. Use this (not `POST /account/verify-token`'s role) for access-control decisions in your application.
+  </Accordion>
+
+  <Accordion title="is_active — boolean">
+    Whether the account is active. If `false`, all API requests return `401`. You will never see `is_active: false` in a successful response from this endpoint, because the `get_current_user_db` dependency already checks it.
+  </Accordion>
+
+  <Accordion title="is_email_verified — boolean">
+    `true` after `POST /account/email/verify` successfully syncs LogTo's `email_verified` claim into the database. `false` at registration. Cannot be set to `true` via `PATCH /account/me`.
+
+    Use this to gate features that require a verified email (e.g., password reset, communications).
+  </Accordion>
+
+  <Accordion title="is_phone_verified — boolean">
+    `true` after a successful OTP verification with `purpose=phone_verification`. Set by the `verify_otp` service — not by any direct update. `false` at registration.
+
+    Gate phone-dependent features (e.g., SMS notifications, 2FA) on this flag.
+  </Accordion>
+
+  <Accordion title="is_identity_verified — boolean">
+    Reserved for a future identity verification module. Always `false` in the current API version. Do not rely on this for any current feature logic.
+  </Accordion>
+
+  <Accordion title="phone_number — string | null">
+    Set by the OTP flow: when a `phone_verification` OTP is successfully verified, `user.phone_number` is updated from the OTP record's stored `phone_number`. Can also be set directly via `PATCH /account/me`, but that does **not** set `is_phone_verified=true`.
+
+    Always check `is_phone_verified` alongside `phone_number`. A phone number can be present without being verified.
+  </Accordion>
+
+  <Accordion title="profile_photo_public_id — string | null">
+    Cloudinary public ID for the user's profile photo. Not yet implemented — always `null`. Reserved for the photo upload feature.
+  </Accordion>
+
+  <Accordion title="date_joined — datetime">
+    UTC timestamp when the `User` row was created. Set at registration, never updated. ISO 8601 format: `"2024-01-15T10:30:00Z"`.
+  </Accordion>
+
+  <Accordion title="last_login — datetime | null">
+    Updated every time `POST /account/login` is called. `null` until the first login sync. Use this to show "last seen" in admin views or detect inactive accounts.
+  </Accordion>
+
+  <Accordion title="updated_at — datetime">
+    Updated on every write to the user row — profile updates, phone verification, login sync. Useful for cache invalidation.
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## Examples
+
+<CodeGroup>
+```bash curl
+curl https://api.mdadda.com/api/v1/account/me \
+  -H "Authorization: Bearer YOUR_JWT"
+```
+
+```javascript JavaScript
+const response = await fetch("https://api.mdadda.com/api/v1/account/me", {
+  headers: {
+    Authorization: `Bearer ${token}`,
+  },
+});
+
+if (!response.ok) {
+  throw new Error(`Auth failed: ${response.status}`);
+}
+
+const user = await response.json();
+
+// Check verification status
+if (!user.is_email_verified) {
+  showEmailVerificationBanner();
+}
+if (!user.is_phone_verified) {
+  showPhoneVerificationPrompt();
+}
+```
+
+```python Python
+import httpx
+
+response = httpx.get(
+    "https://api.mdadda.com/api/v1/account/me",
+    headers={"Authorization": f"Bearer {token}"},
+)
+response.raise_for_status()
+user = response.json()
+
+print(f"Welcome, {user['first_name']}!")
+print(f"Role: {user['role']}")
+print(f"Email verified: {user['is_email_verified']}")
+print(f"Phone verified: {user['is_phone_verified']}")
+```
+</CodeGroup>
+
+### Response
+
+```json
+{
+  "id": "018f2e1a-2b3c-7d4e-8f9a-0b1c2d3e4f5a",
+  "logto_uid": "usr_abc123xyz",
+  "email": "ada@example.com",
+  "username": null,
+  "first_name": "Ada",
+  "last_name": "Lovelace",
+  "dob": "1990-04-15",
+  "nationality": "British",
+  "role": "house_holder",
+  "is_active": true,
+  "is_email_verified": true,
+  "is_phone_verified": true,
+  "is_identity_verified": false,
+  "phone_number": "+254712345678",
+  "profile_photo_public_id": null,
+  "date_joined": "2024-01-15T10:30:00Z",
+  "last_login": "2024-06-01T08:22:00Z",
+  "updated_at": "2024-05-20T14:10:00Z"
+}
+```
+
+---
+
+## Prerequisites
+
+The user must have completed `POST /account/register` before this endpoint will return a profile. If the user's JWT is valid but no row exists in `account.users`, the `get_current_user_db` dependency returns `401`.
+
+**Typical app initialization sequence:**
+
+<Steps>
+  <Step title="User signs in via LogTo">
+    Your app receives an access token from the LogTo SDK.
+  </Step>
+  <Step title="Register (idempotent)">
+    Call `POST /account/register` with the user's intended role. Safe to call on every launch.
+  </Step>
+  <Step title="Sync login">
+    Call `POST /account/login` with device information to update `last_login` and upsert the device record.
+  </Step>
+  <Step title="Load profile">
+    Call `GET /account/me` to load the full profile for your UI.
+  </Step>
+</Steps>
+
+---
+
+## `POST /account/verify-token` vs. `GET /account/me`
+
+| | `POST /account/verify-token` | `GET /account/me` |
+|--|----------------|-------------------|
+| DB query | None | Yes |
+| Role source | JWT custom claim | Database column |
+| Verification flags | Not available | `is_email_verified`, `is_phone_verified` |
+| Timestamps | Not available | `date_joined`, `last_login`, `updated_at` |
+| Internal UUID | Not available | `id` field |
+| Speed | Fastest | Slightly slower |
+
+Always use `GET /account/me` for profile rendering. Use `POST /account/verify-token` for token validation only.
+
+---
+
+## Errors
+
+| HTTP | Cause |
+|------|-------|
+| `401` | Invalid token, expired token, or no `User` row for this JWT |
+| `401` | `is_active = false` on the user row (soft-deleted account) |

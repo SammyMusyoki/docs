@@ -1,0 +1,190 @@
+---
+title: "Verify Token"
+description: "Validate a LogTo JWT and inspect its claims without a database lookup."
+openapi: "POST /api/v1/account/verify-token"
+---
+
+## Overview
+
+This endpoint validates a LogTo JWT using JWKS signature verification and returns the parsed user context extracted from the token's claims. It does **not** hit the database — the response is derived entirely from the token payload.
+
+Use this endpoint to:
+- Confirm a token is cryptographically valid before making downstream calls
+- Inspect what claims are present in a token during onboarding or debugging
+- Verify the token carries the correct audience for your environment
+- Perform server-to-server token introspection in middleware or proxy layers
+
+Do **not** use this as a substitute for `GET /account/me`. The `is_active` and `role` values here come from the JWT's custom claims, not the database. They may be stale if the token was issued before a recent change.
+
+---
+
+## Service Logic
+
+The endpoint calls two functions in sequence, with no database interaction:
+
+<Steps>
+  <Step title="Validate JWT via JWKS">
+    `verify_logto_token(token)` fetches the JWKS from your LogTo tenant's well-known endpoint, verifies the cryptographic signature (RS256 or ES256), and validates the standard claims: `exp` (not expired), `iss` (matches configured issuer), `aud` (matches configured API resource). Returns the decoded claims dict on success; raises `401` on any failure.
+  </Step>
+  <Step title="Build user context from claims">
+    `build_user_context_from_claims(claims)` maps the raw claims dict to the `VerifyTokenResponse` schema — extracting `sub` → `user_id`, custom `role` claim, custom `is_active` claim, and `email`. All remaining claims are passed through in the `extra` field.
+  </Step>
+  <Step title="Return VerifyTokenResponse">
+    The structured response is returned. No `User` row is queried. This endpoint returns a valid response even for soft-deleted accounts, as long as their JWT has not expired.
+  </Step>
+</Steps>
+
+---
+
+## Request
+
+Send the JWT in the `Authorization: Bearer` header. The token in the header is the token being verified — there is no request body.
+
+```http
+POST /api/v1/account/verify-token
+Authorization: Bearer eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9...
+```
+
+---
+
+## Response Fields
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `user_id` | `string` | The JWT `sub` claim — the LogTo user ID |
+| `role` | `string \| null` | From the token's custom `role` claim in `custom_data`. `null` if your JWT customizer does not set it. |
+| `is_active` | `boolean` | From the token's custom `is_active` claim. **May lag the database.** Defaults to `true` if the claim is absent. |
+| `email` | `string \| null` | From the `email` claim. `null` if not included in the token scope. |
+| `extra` | `object` | All remaining decoded claims not mapped above — `iss`, `aud`, `exp`, `iat`, `given_name`, `family_name`, `email_verified`, etc. |
+
+<Warning>
+`is_active` in this response reflects the value embedded in the JWT at the time it was issued — **not** the current database value. A user may have been deactivated after their token was issued. For the authoritative `is_active` value, call `GET /account/me`, which performs a live database lookup.
+</Warning>
+
+---
+
+## Examples
+
+<CodeGroup>
+```bash curl
+curl -X POST https://api.mdadda.com/api/v1/account/verify-token \
+  -H "Authorization: Bearer YOUR_LOGTO_JWT"
+```
+
+```javascript JavaScript
+const response = await fetch(
+  "https://api.mdadda.com/api/v1/account/verify-token",
+  {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+    },
+  }
+);
+
+if (!response.ok) {
+  const error = await response.json();
+  console.error("Token invalid:", error.detail);
+  // Redirect to sign-in
+} else {
+  const context = await response.json();
+  console.log("Token valid. User ID:", context.user_id);
+  console.log("Role from token:", context.role);
+  console.log("Email:", context.email);
+  console.log("Token expires at:", new Date(context.extra.exp * 1000));
+}
+```
+
+```python Python
+import httpx
+
+response = httpx.post(
+    "https://api.mdadda.com/api/v1/account/verify-token",
+    headers={"Authorization": f"Bearer {token}"},
+)
+
+if response.status_code == 401:
+    print("Token invalid:", response.json()["detail"])
+else:
+    context = response.json()
+    print("User ID:", context["user_id"])
+    print("Role:", context["role"])
+    print("Email:", context["email"])
+    print("Is active (from token):", context["is_active"])
+```
+</CodeGroup>
+
+### Success Response
+
+```json
+{
+  "user_id": "usr_abc123xyz",
+  "role": "house_holder",
+  "is_active": true,
+  "email": "ada@example.com",
+  "extra": {
+    "iss": "https://your-tenant.logto.app/oidc",
+    "aud": "https://api.mdadda.com/api/v1",
+    "exp": 1717228800,
+    "iat": 1717225200,
+    "given_name": "Ada",
+    "family_name": "Lovelace",
+    "email_verified": true
+  }
+}
+```
+
+---
+
+## When to Use
+
+<AccordionGroup>
+  <Accordion title="Use verify-token when...">
+    - You want to confirm a token is cryptographically valid without incurring a database query
+    - You are writing server-to-server middleware that needs to inspect token claims before proxying a request
+    - You are debugging a token that is failing on other endpoints and want to isolate whether the token itself is valid
+    - You need to inspect the audience, issuer, or expiry of a token programmatically
+    - You are building integration tests that validate token structure against your LogTo configuration
+    - You are implementing a token introspection endpoint in a BFF (Backend for Frontend) or API gateway
+  </Accordion>
+  <Accordion title="Use GET /account/me instead when...">
+    - You need to render the user's profile in your UI
+    - You need authoritative `is_active` — for example, before granting access to a protected resource
+    - You need the authoritative `role` from the database (not the JWT custom claim)
+    - You need `is_email_verified`, `is_phone_verified`, `last_login`, or `date_joined`
+    - You need `phone_number` as stored in the DB after OTP verification
+    - The user's token may have been issued before a role or status change
+  </Accordion>
+</AccordionGroup>
+
+<Tip>
+During development, use this endpoint to quickly inspect what claims your LogTo JWT customizer is injecting into tokens. Decode the `extra` field to see the full payload without going to jwt.io.
+</Tip>
+
+---
+
+## Error Responses
+
+| HTTP Status | `detail` | Cause |
+|-------------|----------|-------|
+| `401` | `Missing or invalid authorization header` | No `Authorization` header or not a Bearer token |
+| `401` | `Token validation failed: Token has expired` | The `exp` claim is in the past |
+| `401` | `Token validation failed: Invalid audience` | The `aud` claim does not match the configured API resource |
+| `401` | `Token validation failed: Signature verification failed` | Token has been tampered with or signed with a different key |
+| `401` | `Token validation failed: Invalid issuer` | The `iss` claim does not match the configured LogTo endpoint |
+| `401` | `JWT missing 'sub'` | The token decoded successfully but has no `sub` claim |
+
+---
+
+## verify-token vs. GET /account/me
+
+| | `POST /account/verify-token` | `GET /account/me` |
+|--|------------------------------|-------------------|
+| Database query | No | Yes |
+| `is_active` source | JWT claim (may be stale) | Database (authoritative) |
+| `role` source | JWT `custom_data` claim | Database (authoritative) |
+| Works for deleted users | Yes (while JWT is valid) | No (returns 404) |
+| Returns phone number | No | Yes |
+| Returns verification status | No | Yes |
+| Use for authorization decisions | No | Yes |
+| Use for token debugging | Yes | No |

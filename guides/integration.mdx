@@ -1,0 +1,317 @@
+---
+title: "Integration Overview"
+description: "Understand the complete integration pattern for any client platform before diving into platform-specific guides."
+---
+
+## The Integration Model
+
+The AFP API and LogTo have a clear division of responsibilities. Before writing any integration code, it is worth understanding who does what.
+
+| Responsibility | LogTo | AFP API |
+|----------------|-------|---------|
+| User sign-up / sign-in | Yes | No |
+| Password reset (IdP level) | Yes | No |
+| OAuth / social login | Yes | No |
+| Token issuance | Yes | No |
+| Token validation | Yes | Yes (JWKS) |
+| Application user profile | No | Yes |
+| Phone OTP verification | No | Yes |
+| Device session management | No | Yes |
+| Agent waitlist | No | Yes |
+| Role assignment in DB | No | Yes |
+
+**LogTo is the Identity Provider (IdP).** It handles authentication — who the user is. The AFP API is the **Resource Server** — it handles what the user can do and what data belongs to them.
+
+Your client application always gets a token from LogTo first, then presents that token to the AFP API on every request.
+
+---
+
+## The 4-Step Onboarding Sequence
+
+Every client — web, mobile, or server — follows the same four-step sequence when a user first accesses the AFP API:
+
+<Steps>
+  <Step title="Authenticate with LogTo — get a JWT">
+    The user signs in through LogTo using PKCE (for SPAs and mobile apps) or client credentials (for M2M). Your client receives an access token (JWT) scoped to `https://api.mdadda.com/api/v1`.
+
+    LogTo handles the entire authentication experience — login UI, MFA, social login, and token issuance. You do not build any of this.
+
+    ```
+    GET https://your-tenant.logto.app/oidc/auth
+      ?client_id=your-app-id
+      &resource=https://api.mdadda.com/api/v1
+      &scope=openid profile email offline_access
+      &response_type=code
+      &code_challenge=...
+    ```
+  </Step>
+  <Step title="POST /account/register — create the AFP user row">
+    The JWT gives you a LogTo identity (`sub`). This step creates the corresponding row in the AFP database. It is **idempotent** — if the user already exists, the existing record is returned unchanged with no side effects.
+
+    This means it is safe to call on every app launch. Many integrations call it unconditionally after authentication to ensure the user row always exists before proceeding.
+
+    ```http
+    POST /api/v1/account/register
+    Authorization: Bearer {accessToken}
+    Content-Type: application/json
+
+    {"role": "house_holder"}
+    ```
+  </Step>
+  <Step title="POST /account/login — sync last_login and register device">
+    This tells the AFP API the user has just signed in. It updates `last_login`, upserts the device record (important for push notifications and session management), and writes a `login` audit event.
+
+    This is not authentication — it is a sync. Always call it immediately after every successful LogTo sign-in.
+
+    ```http
+    POST /api/v1/account/login
+    Authorization: Bearer {accessToken}
+    Content-Type: application/json
+
+    {
+      "platform": "ios",
+      "device_name": "Ada's iPhone",
+      "device_fingerprint": "stable-hardware-id",
+      "push_token": "apns-token",
+      "app_version": "2.1.0"
+    }
+    ```
+  </Step>
+  <Step title="All subsequent requests use Bearer token">
+    Every API call includes `Authorization: Bearer {accessToken}`. The AFP API validates the token via JWKS on each request — no session cookies, no API keys.
+
+    When the access token expires (typically after 1 hour), your LogTo SDK uses the refresh token to obtain a new one silently, without requiring the user to sign in again.
+  </Step>
+</Steps>
+
+---
+
+## Token Lifecycle
+
+Understanding how tokens flow through the system prevents the most common integration bugs.
+
+```
+LogTo issues tokens with a configurable expiry (default: 1 hour)
+       │
+       ▼
+Client holds: access_token (short-lived) + refresh_token (long-lived)
+       │
+       ▼
+AFP API validates access_token on every request via JWKS
+       │
+       ├── Token valid → request proceeds
+       │
+       └── 401 returned → client must refresh
+              │
+              ▼
+       LogTo SDK: getAccessToken(resource) → uses refresh_token silently
+              │
+              ├── Refresh succeeds → retry original request with new token
+              │
+              └── Refresh fails (refresh_token expired/revoked)
+                     │
+                     ▼
+              Redirect user to LogTo sign-in
+```
+
+### Refresh Token Best Practices
+
+- Always request `offline_access` scope to get a refresh token
+- Use your LogTo SDK's built-in `getAccessToken()` method — it handles expiry and caching automatically
+- Implement a single retry: on 401, refresh once, retry once, then redirect to sign-in if still 401
+- Never cache the raw JWT on disk — use your SDK's built-in token storage
+
+---
+
+## Two-Layer Authentication Explained
+
+Every request to a protected AFP API endpoint passes through two validation layers:
+
+<AccordionGroup>
+  <Accordion title="Layer 1 — LogTo JWT Validation (cryptographic)">
+    The AFP API fetches the JWKS from your LogTo tenant and verifies:
+
+    - **Signature** — the token was signed by LogTo's private key
+    - **Expiry** — `exp` is in the future
+    - **Issuer** — `iss` matches the configured LogTo endpoint
+    - **Audience** — `aud` matches the configured API resource (`https://api.mdadda.com/api/v1`)
+
+    A token that fails any of these checks gets a `401` response immediately. No database is consulted.
+
+    **What this layer catches:** expired tokens, tokens from wrong tenants, tampered tokens, tokens with wrong audience.
+  </Accordion>
+  <Accordion title="Layer 2 — AFP Database Check">
+    After the token passes Layer 1, the AFP API looks up the user in its database:
+
+    1. `SELECT * FROM account.users WHERE logto_uid = {sub}`
+    2. If no row found → `404` (not yet registered)
+    3. If `user.is_active = false` → `403` (account deactivated)
+
+    **What this layer catches:** users who exist in LogTo but have never completed AFP registration, users whose AFP accounts have been deactivated by an admin.
+
+    This layer is the reason `POST /account/register` must be called before any other endpoint — without it, the user has a valid JWT but no AFP user row, and every request returns `404`.
+  </Accordion>
+</AccordionGroup>
+
+<Warning>
+A valid LogTo JWT does not guarantee AFP access. A user can have a valid JWT and still receive a `404` (not registered) or `403` (deactivated). Always handle both status codes in your client.
+</Warning>
+
+---
+
+## Making Authenticated Requests
+
+Every request to a protected endpoint requires two headers:
+
+```http
+Authorization: Bearer {accessToken}
+Content-Type: application/json
+```
+
+<CodeGroup>
+```bash curl
+curl https://api.mdadda.com/api/v1/account/me \
+  -H "Authorization: Bearer YOUR_LOGTO_JWT" \
+  -H "Content-Type: application/json"
+```
+
+```javascript JavaScript (fetch)
+const response = await fetch("https://api.mdadda.com/api/v1/account/me", {
+  headers: {
+    Authorization: `Bearer ${accessToken}`,
+    "Content-Type": "application/json",
+  },
+});
+
+if (response.status === 401) {
+  // Token expired — refresh and retry
+}
+if (response.status === 404) {
+  // Not registered — go to onboarding
+}
+const user = await response.json();
+```
+
+```javascript Axios (with interceptor)
+// With the apiClient from the React guide, tokens are injected automatically:
+const user = await apiClient.get("/account/me");
+```
+
+```dart Dio (Flutter)
+// With the ApiClient from the Flutter guide, tokens are injected automatically:
+final response = await apiClient.get('/account/me');
+final user = AfpUser.fromJson(response.data);
+```
+</CodeGroup>
+
+---
+
+## Role-Based Access
+
+Roles are set at registration time and stored in the AFP database. They are also embedded in the JWT as a custom claim (`custom_data.role`).
+
+### Available Roles
+
+| Role | Description |
+|------|-------------|
+| `house_holder` | A user who requests home services |
+| `house_helper` | A user who provides home services |
+| `agent` | A verified service agent (requires waitlist approval) |
+
+### How Roles Flow
+
+1. **Registration:** the `role` field in `POST /account/register` sets the role in the AFP database
+2. **JWT injection:** your LogTo JWT customizer reads the role from AFP and injects it as `custom_data.role` — this happens on each new token issuance
+3. **Token claims:** `POST /account/verify-token` returns the role from the JWT (may be stale)
+4. **Database:** `GET /account/me` returns the authoritative role from the database
+
+<Note>
+The role in the JWT may be stale if the user's role was changed after their current token was issued. For access-control decisions in your own application logic, always use the role from `GET /account/me`.
+</Note>
+
+### Role in Practice
+
+```typescript
+const { data: user } = await api.get("/account/me");
+
+if (user.role === "agent") {
+  // Show agent dashboard
+} else if (user.role === "house_holder") {
+  // Show homeowner dashboard
+} else if (user.role === "house_helper") {
+  // Show helper dashboard
+}
+```
+
+---
+
+## Standard Error Responses
+
+All AFP API errors follow a consistent shape:
+
+```json
+{
+  "detail": "Human-readable error message"
+}
+```
+
+### Error Code Reference
+
+| HTTP Status | Meaning | Common cause | Client action |
+|-------------|---------|--------------|---------------|
+| `400` | Bad request | Invalid field values, OTP errors | Show validation message from `detail` |
+| `401` | Unauthenticated | Expired/invalid JWT | Refresh token → retry → redirect to sign-in |
+| `403` | Forbidden | Account deactivated, wrong role | Show access denied message |
+| `404` | Not found | User not registered, resource doesn't exist | Redirect to onboarding (if `/account/me`) |
+| `422` | Validation error | Missing required fields | Show field-level error from response body |
+| `429` | Rate limited | Too many OTP requests | Show retry-after message |
+| `500` | Server error | AFP API internal error | Show generic error, retry later |
+
+---
+
+## Platform Guides
+
+Choose the guide for your platform:
+
+<CardGroup cols={2}>
+  <Card
+    title="React / Next.js"
+    icon="react"
+    href="/guides/react"
+  >
+    Full integration guide for React SPAs and Next.js applications. Includes LogTo provider setup, Axios API client with token interceptors, custom hooks, and OTP components.
+  </Card>
+  <Card
+    title="Flutter"
+    icon="mobile"
+    href="/guides/flutter"
+  >
+    Full integration guide for Flutter mobile apps on iOS and Android. Includes LogTo PKCE flow, Dio client, device fingerprinting with `device_info_plus`, and Riverpod state management.
+  </Card>
+</CardGroup>
+
+---
+
+## Debugging Checklist
+
+If requests are failing unexpectedly, work through this checklist:
+
+<AccordionGroup>
+  <Accordion title="Getting 401 on every request">
+    1. Call `GET /api/v1/account/health` — if `status` is `misconfigured`, the problem is the server config, not your token
+    2. Decode your JWT at [jwt.io](https://jwt.io) and verify:
+       - `aud` matches `https://api.mdadda.com/api/v1`
+       - `iss` matches your LogTo tenant endpoint
+       - `exp` is in the future
+    3. Confirm you are requesting the token with the AFP API as the `resource` parameter in your LogTo SDK call
+  </Accordion>
+  <Accordion title="Getting 404 on GET /account/me">
+    The user exists in LogTo but has not completed AFP registration. Ensure `POST /account/register` is called after every LogTo sign-in before any other AFP endpoint.
+  </Accordion>
+  <Accordion title="Device record grows every login">
+    You are not providing a `device_fingerprint` to `POST /account/login`. Without a stable fingerprint, the device upsert logic cannot match the existing record and creates a new one each time. See the platform guides for how to generate and persist a stable fingerprint.
+  </Accordion>
+  <Accordion title="is_active is wrong in verify-token">
+    `POST /account/verify-token` returns `is_active` from the JWT claim, which may be stale. Use `GET /account/me` for the authoritative value from the database.
+  </Accordion>
+</AccordionGroup>

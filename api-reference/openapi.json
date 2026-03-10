@@ -1,11 +1,11 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "Mdadda API",
-    "description": "House helper marketplace platform API connecting house helpers with house holders in Kenya. Features include authentication, real-time chat, marketplace tokens, and comprehensive matching algorithms.",
+    "title": "Mdadda AFP API",
+    "description": "Academy First Pivot API \u2014 powers the Mdadda platform connecting house helpers, households, and agents across East Africa.",
     "contact": {
-      "name": "Mdadda Support",
-      "email": "support@mdadda.com"
+      "name": "Mdadda Engineering",
+      "email": "developers@mdadda.com"
     },
     "license": {
       "name": "Proprietary"
@@ -15,622 +15,771 @@
   "servers": [
     {
       "url": "https://api.mdadda.com/api/v1",
-      "description": "Production server"
+      "description": "Production"
     },
     {
       "url": "https://staging-api.mdadda.com/api/v1",
-      "description": "Staging server"
+      "description": "Staging"
     },
     {
       "url": "http://localhost:8000/api/v1",
-      "description": "Local development server"
-    }
-  ],
-  "security": [
-    {
-      "firebaseAuth": []
-    },
-    {
-      "bearerAuth": []
+      "description": "Local development"
     }
   ],
   "paths": {
-    "/auth/register/basic/": {
+    "/api/v1/auth/verify-token": {
       "post": {
-        "tags": ["Authentication"],
-        "summary": "Basic user registration",
-        "description": "Create a new user account with minimal required information. User will need to complete onboarding separately.",
-        "security": [],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/BasicRegisterRequest"
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Verify Token",
+        "description": "Validate LogTo JWT and return user_id, role, is_active.\nPublic endpoint; client sends Bearer token to validate.",
+        "operationId": "verify_token_api_v1_auth_verify_token_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerifyTokenResponse"
+                }
               }
             }
           }
         },
-        "responses": {
-          "201": {
-            "description": "User account created successfully",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/BasicRegisterResponse"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Validation error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Internal server error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/auth/onboarding/": {
-      "post": {
-        "tags": ["Authentication"],
-        "summary": "Complete user onboarding",
-        "description": "Complete user profile setup after basic registration. Required fields vary by user role.",
         "security": [
           {
-            "firebaseAuth": []
+            "HTTPBearer": []
           }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "multipart/form-data": {
-              "schema": {
-                "$ref": "#/components/schemas/OnboardingRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Profile completed successfully",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OnboardingResponse"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Validation error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        }
+        ]
       }
     },
-    "/auth/login/": {
-      "post": {
-        "tags": ["Authentication"],
-        "summary": "User login",
-        "description": "Authenticate user with email and password. Returns Firebase tokens and user information.",
-        "security": [],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LoginRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Login successful",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LoginResponse"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Invalid credentials",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/auth/logout/": {
-      "post": {
-        "tags": ["Authentication"],
-        "summary": "User logout",
-        "description": "Log out the current user and invalidate their session.",
-        "security": [
-          {
-            "firebaseAuth": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Logout successful",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/MessageResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/auth/register/": {
-      "post": {
-        "tags": ["Authentication"],
-        "summary": "Legacy complete registration",
-        "description": "Legacy endpoint for complete user registration in one step. Will be deprecated in favor of basic registration + onboarding flow.",
-        "security": [],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "multipart/form-data": {
-              "schema": {
-                "$ref": "#/components/schemas/LegacyRegisterRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "User registered successfully",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LegacyRegisterResponse"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Validation error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Internal server error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/auth/refresh-token/": {
-      "post": {
-        "tags": ["Authentication"],
-        "summary": "Refresh authentication token",
-        "description": "Refresh Firebase authentication token using user UID.",
-        "security": [],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/RefreshTokenRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Token refreshed successfully",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TokenResponse"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Invalid refresh token",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/auth/social-auth/": {
-      "post": {
-        "tags": ["Authentication"],
-        "summary": "Social authentication",
-        "description": "Authenticate using social providers (Google, Facebook) with two-step flow: init and complete.",
-        "security": [],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "oneOf": [
-                  {
-                    "$ref": "#/components/schemas/SocialAuthInitRequest"
-                  },
-                  {
-                    "$ref": "#/components/schemas/SocialAuthCompleteRequest"
-                  }
-                ]
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Social authentication successful",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/SocialAuthInitResponse"
-                    },
-                    {
-                      "$ref": "#/components/schemas/SocialAuthCompleteResponse"
-                    }
-                  ]
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Invalid auth_type or validation error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Internal server error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/auth/change-password/": {
-      "post": {
-        "tags": ["Authentication"],
-        "summary": "Change user password",
-        "description": "Change the current user's password. Requires current password for verification.",
-        "security": [
-          {
-            "firebaseAuth": []
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ChangePasswordRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Password changed successfully",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/MessageResponse"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Invalid current password or validation error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/auth/reset-password/": {
-      "post": {
-        "tags": ["Authentication"],
-        "summary": "Reset user password",
-        "description": "Handle password reset - either send reset email or reset password with token.",
-        "security": [],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ResetPasswordRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Password reset email sent or password reset successful",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/MessageResponse"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Validation error or invalid token",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Internal server error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/auth/delete-account/": {
-      "delete": {
-        "tags": ["Authentication"],
-        "summary": "Delete user account",
-        "description": "Permanently delete the current user's account and all associated data.",
-        "security": [
-          {
-            "firebaseAuth": []
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/DeleteAccountRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Account deleted successfully",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DeleteAccountResponse"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Invalid email or validation error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Internal server error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/auth/restore-account/": {
-      "post": {
-        "tags": ["Authentication"],
-        "summary": "Restore deleted account (Admin only)",
-        "description": "Restore a soft-deleted user account. Only administrators can access this endpoint.",
-        "security": [
-          {
-            "firebaseAuth": []
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/RestoreAccountRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Account restored successfully",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RestoreAccountResponse"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Invalid user_id or account cannot be restored",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Only administrators can restore accounts",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Internal server error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/auth/deletion-info/": {
+    "/api/v1/auth/me": {
       "get": {
-        "tags": ["Authentication"],
-        "summary": "Get account deletion information",
-        "description": "Get information about what data will be deleted when an account is removed.",
-        "security": [
-          {
-            "firebaseAuth": []
-          }
+        "tags": [
+          "Auth"
         ],
+        "summary": "Me",
+        "description": "Return current user context from JWT claims only (no DB).\nFor full app user (profile, verification, etc.) use GET /account/me instead.",
+        "operationId": "me_api_v1_auth_me_get",
         "responses": {
           "200": {
-            "description": "Account deletion information retrieved",
+            "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AccountDeletionInfoResponse"
+                  "$ref": "#/components/schemas/MeResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/auth/logout": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Logout",
+        "description": "Log out: revoke the specified device session (if provided) and log logout event.\nRequires valid JWT. Pass device_id in the body to revoke that session.",
+        "operationId": "logout_api_v1_auth_logout_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LogoutRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LogoutResponse"
                 }
               }
             }
           },
-          "500": {
-            "description": "Internal server error",
+          "422": {
+            "description": "Validation Error",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/auth/health": {
+      "get": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Logto Health",
+        "description": "LogTo config health check (matches mdadda-api GET /logto/health).\nAllowAny \u2014 no auth required.",
+        "operationId": "logto_health_api_v1_auth_health_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LogtoHealthResponse"
                 }
               }
             }
           }
         }
       }
-    }
-  },
-  "webhooks": {
-    "/webhooks/user-verification": {
+    },
+    "/api/v1/account/register": {
       "post": {
-        "description": "Notification when user verification status changes",
+        "tags": [
+          "Account"
+        ],
+        "summary": "Register",
+        "description": "Register (create or link) user from LogTo JWT. Requires valid Bearer token; body supplies role.\nIf user already exists by logto_uid, returns them; otherwise creates User and, for agents, a waitlist entry.",
+        "operationId": "register_api_v1_account_register_post",
         "requestBody": {
-          "description": "User verification event data",
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/UserVerificationWebhook"
+                "$ref": "#/components/schemas/RegisterRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
               }
             }
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/account/me": {
+      "get": {
+        "tags": [
+          "Account"
+        ],
+        "summary": "Me",
+        "description": "Return current user from DB (canonical 'me'). Requires prior POST /account/register.",
+        "operationId": "me_api_v1_account_me_get",
         "responses": {
           "200": {
-            "description": "Webhook received successfully"
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "Account"
+        ],
+        "summary": "Delete Me",
+        "description": "Soft delete account (is_active=False, deactivated_at set). No body.",
+        "operationId": "delete_me_api_v1_account_me_delete",
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "Account"
+        ],
+        "summary": "Patch Me",
+        "description": "Update account profile; only fields sent in body are updated.",
+        "operationId": "patch_me_api_v1_account_me_patch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UserUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/account/login": {
+      "post": {
+        "tags": [
+          "Account"
+        ],
+        "summary": "Login Sync",
+        "description": "Post-login sync: update last_login, register/update device, log login event.\nCall this after LogTo authentication to sync device and last_login to DB.",
+        "operationId": "login_sync_api_v1_account_login_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginSyncRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginSyncResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/account/otp/send": {
+      "post": {
+        "tags": [
+          "Account"
+        ],
+        "summary": "Otp Send",
+        "description": "Send an OTP for the requested purpose.\nchannel=email (default): delivered to the user's registered email address.\nchannel=sms:             delivered via SMS; phone_number must be in the body.\nFor phone_verification, always include phone_number (the phone to verify).",
+        "operationId": "otp_send_api_v1_account_otp_send_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OTPSendRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/account/otp/verify": {
+      "post": {
+        "tags": [
+          "Account"
+        ],
+        "summary": "Otp Verify",
+        "description": "Verify OTP code. Email is resolved from the authenticated user (not in body).\nFor phone_verification: phone_number in the body must match what was sent at send_otp time.\nOn success for phone_verification: sets user.is_phone_verified and user.phone_number.",
+        "operationId": "otp_verify_api_v1_account_otp_verify_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OTPVerifyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/account/password/reset-request": {
+      "post": {
+        "tags": [
+          "Account"
+        ],
+        "summary": "Password Reset Request",
+        "description": "Request password reset OTP. Finds user by email, sends a 6-digit OTP to their registered phone.\nReturns 202 regardless of whether the email exists (to prevent enumeration).",
+        "operationId": "password_reset_request_api_v1_account_password_reset_request_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordResetRequestSchema"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
           }
         }
       }
     },
-    "/webhooks/match-created": {
+    "/api/v1/account/password/reset": {
       "post": {
-        "description": "Notification when a new match is created between helper and holder",
+        "tags": [
+          "Account"
+        ],
+        "summary": "Password Reset",
+        "description": "Complete password reset. Verifies OTP code sent to email, then sets new password.\nDoes not require authentication \u2014 user may have lost access to their account.",
+        "operationId": "password_reset_api_v1_account_password_reset_post",
         "requestBody": {
-          "description": "Match creation event data",
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/MatchCreatedWebhook"
+                "$ref": "#/components/schemas/PasswordResetSchema"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/account/email/verify": {
+      "post": {
+        "tags": [
+          "Account"
+        ],
+        "summary": "Email Verify",
+        "description": "Sync email_verified status from JWT claims to DB. Call after the user clicks the LogTo\nverification link and receives a fresh JWT with email_verified=True.",
+        "operationId": "email_verify_api_v1_account_email_verify_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/account/devices": {
+      "get": {
+        "tags": [
+          "Account"
+        ],
+        "summary": "Device List",
+        "description": "List all active device sessions for the current user.",
+        "operationId": "device_list_api_v1_account_devices_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/DeviceResponse"
+                  },
+                  "type": "array",
+                  "title": "Response Device List Api V1 Account Devices Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "Account"
+        ],
+        "summary": "Device Register",
+        "description": "Register or update a device for the current user. Upserts by fingerprint or push token.",
+        "operationId": "device_register_api_v1_account_devices_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceRegisterRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/account/devices/{device_id}": {
+      "delete": {
+        "tags": [
+          "Account"
+        ],
+        "summary": "Device Revoke",
+        "description": "Revoke (log out) a specific device session by id. Users can only revoke their own devices.",
+        "operationId": "device_revoke_api_v1_account_devices__device_id__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "device_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Device Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/account/waitlist": {
+      "get": {
+        "tags": [
+          "Account"
+        ],
+        "summary": "Waitlist List",
+        "description": "List all waitlist entries (newest first). Requires role admin.",
+        "operationId": "waitlist_list_api_v1_account_waitlist_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/WaitlistEntryResponse"
+                  },
+                  "type": "array",
+                  "title": "Response Waitlist List Api V1 Account Waitlist Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "Account"
+        ],
+        "summary": "Waitlist Submit Route",
+        "description": "Create or update the current user's waitlist entry. Requires role agent.",
+        "operationId": "waitlist_submit_route_api_v1_account_waitlist_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WaitlistSubmitRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WaitlistEntryResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/account/waitlist/{waitlist_id}": {
+      "patch": {
+        "tags": [
+          "Account"
+        ],
+        "summary": "Waitlist Review",
+        "description": "Approve or reject a waitlist entry by id. Body.status must be 'approved' or 'rejected'. Requires role admin.",
+        "operationId": "waitlist_review_api_v1_account_waitlist__waitlist_id__patch",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "waitlist_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Waitlist Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WaitlistApproveRejectRequest"
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "Webhook received successfully"
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WaitlistEntryResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
           }
         }
       }
@@ -638,892 +787,1141 @@
   },
   "components": {
     "schemas": {
-      "BasicRegisterRequest": {
-        "type": "object",
-        "required": ["email", "password", "first_name", "last_name", "role"],
-        "properties": {
-          "email": {
-            "type": "string",
-            "format": "email",
-            "description": "User's email address",
-            "example": "john.doe@example.com"
-          },
-          "password": {
-            "type": "string",
-            "minLength": 8,
-            "description": "User's password (minimum 8 characters)",
-            "example": "SecurePass123!"
-          },
-          "first_name": {
-            "type": "string",
-            "description": "User's first name",
-            "example": "John"
-          },
-          "last_name": {
-            "type": "string",
-            "description": "User's last name",
-            "example": "Doe"
-          },
-          "role": {
-            "type": "string",
-            "enum": ["house_helper", "house_holder"],
-            "description": "User's role in the platform",
-            "example": "house_helper"
-          },
-          "username": {
-            "type": "string",
-            "description": "Optional username (auto-generated if not provided)",
-            "example": "john_doe_123"
-          }
-        }
+      "DevicePlatform": {
+        "type": "string",
+        "enum": [
+          "ios",
+          "android",
+          "web"
+        ],
+        "title": "DevicePlatform"
       },
-      "OnboardingRequest": {
-        "type": "object",
+      "DeviceRegisterRequest": {
         "properties": {
-          "dob": {
-            "type": "string",
-            "format": "date",
-            "description": "Date of birth (required for house helpers only)",
-            "example": "1990-05-15"
+          "platform": {
+            "$ref": "#/components/schemas/DevicePlatform"
           },
-          "phone_number": {
-            "type": "string",
-            "description": "Phone number in international format (Kenya region)",
-            "example": "+254712345678"
+          "device_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Name"
           },
-          "skills": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "List of skill names (required for house helpers)",
-            "example": ["cooking", "cleaning", "childcare"]
+          "device_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 255
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Fingerprint"
           },
-          "nationality": {
-            "type": "string",
-            "description": "User's nationality",
-            "example": "Kenyan"
+          "push_token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Push Token"
           },
-          "household_size": {
-            "type": "integer",
-            "description": "Number of people in the household (for house holders)",
-            "example": 4,
-            "default": 1
+          "app_version": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 20
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "App Version"
           },
-          "job_type": {
-            "type": "string",
-            "description": "Job type for house helpers",
-            "example": "full_time"
-          },
-          "bio": {
-            "type": "string",
-            "description": "User biography",
-            "example": "Experienced house helper with 5 years of experience..."
-          },
-          "current_city": {
-            "type": "string",
-            "description": "Current city of residence",
-            "example": "Nairobi"
-          },
-          "experience_years": {
-            "type": "integer",
-            "description": "Years of experience for house helpers",
-            "example": 5
-          },
-          "hourly_rate": {
-            "type": "number",
-            "format": "decimal",
-            "description": "Hourly rate for house helpers",
-            "example": 500.00
-          },
-          "languages": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "Languages spoken",
-            "example": ["English", "Swahili"]
-          },
-          "certifications": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "Certifications held",
-            "example": ["First Aid", "CPR"]
-          },
-          "tagline": {
-            "type": "string",
-            "description": "Professional tagline",
-            "example": "Reliable and experienced house helper"
-          },
-          "preferred_days_off": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "Preferred days off",
-            "example": ["Sunday"]
-          },
-          "interview_availability": {
-            "type": "string",
-            "description": "Interview availability",
-            "example": "Weekdays 9AM-5PM"
-          },
-          "willing_to_travel": {
-            "type": "boolean",
-            "description": "Willing to travel for work",
-            "example": true
-          },
-          "max_travel_distance": {
-            "type": "integer",
-            "description": "Maximum travel distance in km",
-            "example": 50
-          },
-          "gender": {
-            "type": "string",
-            "enum": ["male", "female", "other"],
-            "description": "User's gender",
-            "example": "female"
-          },
-          "education_level": {
-            "type": "string",
-            "enum": ["primary", "secondary", "diploma", "degree", "masters", "phd", "other"],
-            "description": "Education level",
-            "example": "secondary"
-          },
-          "preferred_working_hours": {
-            "type": "string",
-            "enum": ["full_day", "half_day", "flexible", "night_shift"],
-            "description": "Preferred working hours",
-            "example": "full_day"
-          },
-          "residence_type": {
-            "type": "string",
-            "description": "Type of residence for house holders",
-            "example": "apartment"
-          },
-          "neighborhood": {
-            "type": "string",
-            "description": "Neighborhood for house holders",
-            "example": "Westlands"
-          },
-          "availability_from": {
-            "type": "string",
-            "format": "date",
-            "description": "Available from date for house helpers",
-            "example": "2024-02-01"
-          },
-          "number_of_children": {
-            "type": "integer",
-            "description": "Number of children in household",
-            "example": 2
-          },
-          "has_pets": {
-            "type": "boolean",
-            "description": "Whether household has pets",
-            "example": true
-          },
-          "pet_types": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "Types of pets in household",
-            "example": ["dog", "cat"]
-          },
-          "work_schedule": {
-            "type": "string",
-            "description": "Preferred work schedule for house holders",
-            "example": "Monday to Friday"
-          },
-          "experience_required": {
-            "type": "string",
-            "description": "Required experience level for house holders",
-            "example": "2+ years"
-          },
-          "salary_range_min": {
-            "type": "integer",
-            "description": "Minimum salary range for house holders",
-            "example": 20000
-          },
-          "salary_range_max": {
-            "type": "integer",
-            "description": "Maximum salary range for house holders",
-            "example": 40000
-          },
-          "expected_start_date": {
-            "type": "string",
-            "format": "date",
-            "description": "Expected start date for house holders",
-            "example": "2024-02-15"
-          },
-          "profile_picture": {
-            "type": "string",
-            "format": "binary",
-            "description": "Profile picture file"
+          "logto_session_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 255
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Logto Session Id"
           }
-        }
-      },
-      "LoginRequest": {
+        },
         "type": "object",
-        "required": ["email", "password"],
-        "properties": {
-          "email": {
-            "type": "string",
-            "format": "email",
-            "description": "User's email address",
-            "example": "john.doe@example.com"
-          },
-          "password": {
-            "type": "string",
-            "description": "User's password",
-            "example": "SecurePass123!"
-          },
-          "fcm_token": {
-            "type": "string",
-            "description": "Firebase Cloud Messaging token for push notifications",
-            "example": "fcm_token_123..."
-          },
-          "device_id": {
-            "type": "string",
-            "description": "Unique device identifier",
-            "example": "device_123"
-          },
-          "device_type": {
-            "type": "string",
-            "enum": ["ios", "android", "web"],
-            "description": "Type of device",
-            "example": "android"
-          }
-        }
+        "required": [
+          "platform"
+        ],
+        "title": "DeviceRegisterRequest",
+        "description": "Body for POST /account/devices. Registers or updates a device/session."
       },
-      "RefreshTokenRequest": {
-        "type": "object",
-        "required": ["uid"],
-        "properties": {
-          "uid": {
-            "type": "string",
-            "description": "Firebase user UID",
-            "example": "firebase_uid_123..."
-          }
-        }
-      },
-      "SocialAuthInitRequest": {
-        "type": "object",
-        "required": ["auth_type", "provider", "redirect_uri"],
-        "properties": {
-          "auth_type": {
-            "type": "string",
-            "enum": ["init"],
-            "description": "Authentication type - must be 'init' for initialization",
-            "example": "init"
-          },
-          "provider": {
-            "type": "string",
-            "enum": ["google", "facebook"],
-            "description": "Social authentication provider",
-            "example": "google"
-          },
-          "redirect_uri": {
-            "type": "string",
-            "format": "uri",
-            "description": "Redirect URI for OAuth flow",
-            "example": "https://yourdomain.com/auth/callback"
-          }
-        }
-      },
-      "SocialAuthCompleteRequest": {
-        "type": "object",
-        "required": ["auth_type", "provider", "code", "redirect_uri"],
-        "properties": {
-          "auth_type": {
-            "type": "string",
-            "enum": ["complete"],
-            "description": "Authentication type - must be 'complete' for completion",
-            "example": "complete"
-          },
-          "provider": {
-            "type": "string",
-            "enum": ["google", "facebook"],
-            "description": "Social authentication provider",
-            "example": "google"
-          },
-          "code": {
-            "type": "string",
-            "description": "OAuth authorization code",
-            "example": "oauth_code_123..."
-          },
-          "redirect_uri": {
-            "type": "string",
-            "format": "uri",
-            "description": "Redirect URI for OAuth flow",
-            "example": "https://yourdomain.com/auth/callback"
-          }
-        }
-      },
-      "ChangePasswordRequest": {
-        "type": "object",
-        "required": ["current_password", "new_password"],
-        "properties": {
-          "current_password": {
-            "type": "string",
-            "description": "Current password for verification",
-            "example": "OldPassword123!"
-          },
-          "new_password": {
-            "type": "string",
-            "minLength": 8,
-            "description": "New password (minimum 8 characters)",
-            "example": "NewSecurePass123!"
-          }
-        }
-      },
-      "ResetPasswordRequest": {
-        "type": "object",
-        "required": ["email"],
-        "properties": {
-          "email": {
-            "type": "string",
-            "format": "email",
-            "description": "Email address to send reset link or for token-based reset",
-            "example": "john.doe@example.com"
-          },
-          "token": {
-            "type": "string",
-            "description": "Firebase oobCode token (for token-based reset)",
-            "example": "firebase_oob_code_123..."
-          },
-          "new_password": {
-            "type": "string",
-            "minLength": 8,
-            "description": "New password (for token-based reset)",
-            "example": "NewSecurePass123!"
-          },
-          "confirm_password": {
-            "type": "string",
-            "description": "Confirm new password (for token-based reset)",
-            "example": "NewSecurePass123!"
-          }
-        }
-      },
-      "DeleteAccountRequest": {
-        "type": "object",
-        "required": ["email", "confirm_deletion"],
-        "properties": {
-          "email": {
-            "type": "string",
-            "format": "email",
-            "description": "User's email address for confirmation",
-            "example": "john.doe@example.com"
-          },
-          "reason": {
-            "type": "string",
-            "maxLength": 500,
-            "description": "Optional reason for account deletion",
-            "example": "No longer need the service"
-          },
-          "confirm_deletion": {
-            "type": "boolean",
-            "description": "User must confirm they want to delete their account",
-            "example": true
-          }
-        }
-      },
-      "BasicRegisterResponse": {
-        "type": "object",
-        "properties": {
-          "message": {
-            "type": "string",
-            "description": "Success message",
-            "example": "User account created successfully. Please complete your profile."
-          },
-          "tokens": {
-            "$ref": "#/components/schemas/TokenResponse"
-          },
-          "onboarding_required": {
-            "type": "boolean",
-            "description": "Whether onboarding is required",
-            "example": true
-          }
-        }
-      },
-      "LegacyRegisterResponse": {
-        "type": "object",
-        "properties": {
-          "message": {
-            "type": "string",
-            "description": "Success message",
-            "example": "User registered successfully"
-          },
-          "tokens": {
-            "$ref": "#/components/schemas/TokenResponse"
-          }
-        }
-      },
-      "OnboardingResponse": {
-        "type": "object",
-        "properties": {
-          "message": {
-            "type": "string",
-            "description": "Success message",
-            "example": "Profile completed successfully"
-          },
-          "onboarding_completed": {
-            "type": "boolean",
-            "description": "Confirmation that onboarding is complete",
-            "example": true
-          }
-        }
-      },
-      "LoginResponse": {
-        "type": "object",
-        "properties": {
-          "message": {
-            "type": "string",
-            "description": "Success message",
-            "example": "Login successful"
-          },
-          "tokens": {
-            "$ref": "#/components/schemas/TokenResponse"
-          }
-        }
-      },
-      "TokenResponse": {
-        "type": "object",
-        "properties": {
-          "access_token": {
-            "type": "string",
-            "description": "Firebase access token",
-            "example": "eyJhbGciOiJSUzI1NiIs..."
-          },
-          "refresh_token": {
-            "type": "string",
-            "description": "Firebase refresh token",
-            "example": "refresh_token_123..."
-          },
-          "expires_in": {
-            "type": "integer",
-            "description": "Token expiration time in seconds",
-            "example": 3600
-          },
-          "token_type": {
-            "type": "string",
-            "description": "Type of token",
-            "example": "Bearer"
-          }
-        }
-      },
-      "UserProfile": {
-        "type": "object",
+      "DeviceResponse": {
         "properties": {
           "id": {
             "type": "string",
             "format": "uuid",
-            "description": "User's unique identifier",
-            "example": "123e4567-e89b-12d3-a456-426614174000"
+            "title": "Id"
           },
-          "email": {
+          "user_id": {
             "type": "string",
-            "format": "email",
-            "description": "User's email address",
-            "example": "john.doe@example.com"
+            "format": "uuid",
+            "title": "User Id"
           },
-          "first_name": {
-            "type": "string",
-            "description": "User's first name",
-            "example": "John"
+          "platform": {
+            "$ref": "#/components/schemas/DevicePlatform"
           },
-          "last_name": {
-            "type": "string",
-            "description": "User's last name",
-            "example": "Doe"
+          "device_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Name"
           },
-          "role": {
-            "type": "string",
-            "enum": ["admin", "house_helper", "house_holder"],
-            "description": "User's role",
-            "example": "house_helper"
-          },
-          "is_verified": {
-            "type": "boolean",
-            "description": "Whether user is verified",
-            "example": true
-          },
-          "profile_picture": {
-            "type": "string",
-            "format": "uri",
-            "description": "URL to profile picture",
-            "example": "https://res.cloudinary.com/mdadda/image/upload/v1234567890/profile.jpg"
-          },
-          "phone_number": {
-            "type": "string",
-            "description": "User's phone number",
-            "example": "+254712345678"
-          },
-          "current_city": {
-            "type": "string",
-            "description": "User's current city",
-            "example": "Nairobi"
+          "app_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "App Version"
           },
           "is_active": {
             "type": "boolean",
-            "description": "Whether user account is active",
-            "example": true
+            "title": "Is Active"
+          },
+          "last_active_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Active At"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "user_id",
+          "platform",
+          "is_active",
+          "created_at"
+        ],
+        "title": "DeviceResponse",
+        "description": "One device/session record as returned by GET/POST /account/devices."
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "LoginSyncRequest": {
+        "properties": {
+          "platform": {
+            "$ref": "#/components/schemas/DevicePlatform",
+            "default": "web"
+          },
+          "device_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Name"
+          },
+          "device_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 255
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Fingerprint"
+          },
+          "push_token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Push Token"
+          },
+          "app_version": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 20
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "App Version"
+          },
+          "logto_session_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 255
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Logto Session Id"
+          }
+        },
+        "type": "object",
+        "title": "LoginSyncRequest",
+        "description": "Body for POST /account/login. Syncs last_login and optionally registers a device."
+      },
+      "LoginSyncResponse": {
+        "properties": {
+          "user": {
+            "$ref": "#/components/schemas/UserResponse"
+          },
+          "device": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeviceResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "user"
+        ],
+        "title": "LoginSyncResponse",
+        "description": "Response for POST /account/login."
+      },
+      "LogoutRequest": {
+        "properties": {
+          "device_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Id",
+            "description": "UUID of the device session to revoke"
+          }
+        },
+        "type": "object",
+        "title": "LogoutRequest",
+        "description": "POST /auth/logout \u2014 optionally supply device_id to revoke that session."
+      },
+      "LogoutResponse": {
+        "properties": {
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "default": "Logged out successfully"
+          }
+        },
+        "type": "object",
+        "title": "LogoutResponse",
+        "description": "POST /auth/logout \u2014 session invalidated."
+      },
+      "LogtoHealthResponse": {
+        "properties": {
+          "logto_enabled": {
+            "type": "boolean",
+            "title": "Logto Enabled"
+          },
+          "logto_endpoint_configured": {
+            "type": "boolean",
+            "title": "Logto Endpoint Configured"
+          },
+          "logto_api_resource_configured": {
+            "type": "boolean",
+            "title": "Logto Api Resource Configured"
+          },
+          "logto_jwt_issuer": {
+            "type": "string",
+            "title": "Logto Jwt Issuer"
+          },
+          "logto_jwt_audience": {
+            "type": "string",
+            "title": "Logto Jwt Audience"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "description": "healthy | misconfigured | error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "logto_enabled",
+          "logto_endpoint_configured",
+          "logto_api_resource_configured",
+          "logto_jwt_issuer",
+          "logto_jwt_audience",
+          "status"
+        ],
+        "title": "LogtoHealthResponse",
+        "description": "GET /auth/health \u2014 LogTo config status (matches mdadda-api logto/health)."
+      },
+      "MeResponse": {
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "title": "User Id"
+          },
+          "logto_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Logto Id",
+            "description": "LogTo subject ID (sub)"
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Role"
+          },
+          "is_active": {
+            "type": "boolean",
+            "title": "Is Active",
+            "default": true
+          },
+          "first_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Name",
+            "description": "given_name from token"
+          },
+          "last_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Name",
+            "description": "family_name from token"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "phone_number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Phone Number"
+          },
+          "extra": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Extra"
+          }
+        },
+        "type": "object",
+        "required": [
+          "user_id"
+        ],
+        "title": "MeResponse",
+        "description": "GET /auth/me \u2014 current user context from token (matches mdadda-api logto/user)."
+      },
+      "OTPSendRequest": {
+        "properties": {
+          "purpose": {
+            "type": "string",
+            "title": "Purpose",
+            "default": "phone_verification"
+          },
+          "channel": {
+            "$ref": "#/components/schemas/OtpChannel",
+            "default": "email"
+          },
+          "phone_number": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 20,
+                "minLength": 10
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Phone Number"
+          }
+        },
+        "type": "object",
+        "title": "OTPSendRequest",
+        "description": "Body for POST /account/otp/send.\n\nchannel=email (default): OTP delivered to the authenticated user's registered email.\nchannel=sms:             OTP delivered via SMS; phone_number is required.\n\nFor phone_verification: always supply phone_number (the phone being verified) regardless\nof channel \u2014 it is stored on the OTP record and set on the user after successful verify."
+      },
+      "OTPVerifyRequest": {
+        "properties": {
+          "purpose": {
+            "type": "string",
+            "title": "Purpose",
+            "default": "phone_verification"
+          },
+          "code": {
+            "type": "string",
+            "maxLength": 6,
+            "minLength": 6,
+            "title": "Code"
+          },
+          "phone_number": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 20,
+                "minLength": 10
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Phone Number"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code"
+        ],
+        "title": "OTPVerifyRequest",
+        "description": "Body for POST /account/otp/verify.\n\nemail is taken from the authenticated user's account \u2014 do not send it in the body.\nphone_number is required when verifying a phone number (purpose=phone_verification)\nor when the OTP was sent via sms channel.\ncode is the 6-digit OTP the user received."
+      },
+      "OtpChannel": {
+        "type": "string",
+        "enum": [
+          "email",
+          "sms"
+        ],
+        "title": "OtpChannel"
+      },
+      "PasswordResetRequestSchema": {
+        "properties": {
+          "email": {
+            "type": "string",
+            "format": "email",
+            "title": "Email"
+          }
+        },
+        "type": "object",
+        "required": [
+          "email"
+        ],
+        "title": "PasswordResetRequestSchema",
+        "description": "Body for POST /account/password/reset-request. OTP sent to the provided email address."
+      },
+      "PasswordResetSchema": {
+        "properties": {
+          "email": {
+            "type": "string",
+            "format": "email",
+            "title": "Email"
+          },
+          "code": {
+            "type": "string",
+            "maxLength": 6,
+            "minLength": 6,
+            "title": "Code"
+          },
+          "new_password": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 8,
+            "title": "New Password"
+          }
+        },
+        "type": "object",
+        "required": [
+          "email",
+          "code",
+          "new_password"
+        ],
+        "title": "PasswordResetSchema",
+        "description": "Body for POST /account/password/reset. Verifies email OTP and sets new password."
+      },
+      "RegisterRequest": {
+        "properties": {
+          "role": {
+            "$ref": "#/components/schemas/UserRole",
+            "description": "house_helper | house_holder | agent"
+          }
+        },
+        "type": "object",
+        "required": [
+          "role"
+        ],
+        "title": "RegisterRequest",
+        "description": "Body for POST /account/register. Role is required (house_helper | house_holder | agent)."
+      },
+      "UserResponse": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "logto_uid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Logto Uid"
+          },
+          "email": {
+            "type": "string",
+            "title": "Email"
+          },
+          "username": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Username"
+          },
+          "first_name": {
+            "type": "string",
+            "title": "First Name"
+          },
+          "last_name": {
+            "type": "string",
+            "title": "Last Name"
+          },
+          "dob": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dob"
+          },
+          "nationality": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nationality"
+          },
+          "role": {
+            "$ref": "#/components/schemas/UserRole"
+          },
+          "is_active": {
+            "type": "boolean",
+            "title": "Is Active",
+            "default": true
+          },
+          "is_email_verified": {
+            "type": "boolean",
+            "title": "Is Email Verified",
+            "default": false
+          },
+          "is_phone_verified": {
+            "type": "boolean",
+            "title": "Is Phone Verified",
+            "default": false
+          },
+          "is_identity_verified": {
+            "type": "boolean",
+            "title": "Is Identity Verified",
+            "default": false
+          },
+          "phone_number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Phone Number"
+          },
+          "profile_photo_public_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Profile Photo Public Id"
           },
           "date_joined": {
             "type": "string",
             "format": "date-time",
-            "description": "Date user joined the platform",
-            "example": "2024-01-15T10:30:00Z"
-          }
-        }
-      },
-      "MessageResponse": {
-        "type": "object",
-        "properties": {
-          "message": {
-            "type": "string",
-            "description": "Response message",
-            "example": "Operation completed successfully"
-          }
-        }
-      },
-      "ErrorResponse": {
-        "type": "object",
-        "properties": {
-          "error": {
-            "type": "string",
-            "description": "Error message",
-            "example": "Validation failed"
+            "title": "Date Joined"
           },
-          "details": {
-            "type": "object",
-            "description": "Additional error details",
-            "example": {
-              "email": ["This field is required"]
-            }
+          "last_login": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Login"
           },
-          "code": {
-            "type": "string",
-            "description": "Error code",
-            "example": "VALIDATION_ERROR"
-          }
-        }
-      },
-      "UserVerificationWebhook": {
-        "type": "object",
-        "properties": {
-          "event": {
-            "type": "string",
-            "enum": ["user.verification.completed", "user.verification.failed"],
-            "example": "user.verification.completed"
-          },
-          "user_id": {
-            "type": "string",
-            "format": "uuid",
-            "example": "123e4567-e89b-12d3-a456-426614174000"
-          },
-          "verification_type": {
-            "type": "string",
-            "enum": ["identity", "background_check", "email", "phone"],
-            "example": "identity"
-          },
-          "status": {
-            "type": "string",
-            "enum": ["verified", "failed", "pending"],
-            "example": "verified"
-          },
-          "timestamp": {
+          "updated_at": {
             "type": "string",
             "format": "date-time",
-            "example": "2024-01-15T10:30:00Z"
+            "title": "Updated At"
           }
-        }
-      },
-      "MatchCreatedWebhook": {
+        },
         "type": "object",
-        "properties": {
-          "event": {
-            "type": "string",
-            "enum": ["match.created"],
-            "example": "match.created"
-          },
-          "match_id": {
-            "type": "string",
-            "format": "uuid",
-            "example": "123e4567-e89b-12d3-a456-426614174000"
-          },
-          "helper_id": {
-            "type": "string",
-            "format": "uuid",
-            "example": "123e4567-e89b-12d3-a456-426614174001"
-          },
-          "holder_id": {
-            "type": "string",
-            "format": "uuid",
-            "example": "123e4567-e89b-12d3-a456-426614174002"
-          },
-          "timestamp": {
-            "type": "string",
-            "format": "date-time",
-            "example": "2024-01-15T10:30:00Z"
-          }
-        }
+        "required": [
+          "id",
+          "email",
+          "first_name",
+          "last_name",
+          "role",
+          "date_joined",
+          "updated_at"
+        ],
+        "title": "UserResponse",
+        "description": "Returned by GET /account/me and PATCH /account/me. Excludes password_hash, national_id."
       },
-      "LegacyRegisterRequest": {
-        "type": "object",
-        "required": ["email", "password", "first_name", "last_name", "dob", "phone_number", "role"],
+      "UserRole": {
+        "type": "string",
+        "enum": [
+          "house_helper",
+          "house_holder",
+          "agent",
+          "admin"
+        ],
+        "title": "UserRole"
+      },
+      "UserUpdate": {
         "properties": {
-          "email": {
-            "type": "string",
-            "format": "email",
-            "description": "User's email address",
-            "example": "john.doe@example.com"
-          },
-          "password": {
-            "type": "string",
-            "minLength": 8,
-            "description": "User's password (minimum 8 characters)",
-            "example": "SecurePass123!"
-          },
           "first_name": {
-            "type": "string",
-            "description": "User's first name",
-            "example": "John"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Name"
           },
           "last_name": {
-            "type": "string",
-            "description": "User's last name",
-            "example": "Doe"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Name"
           },
-          "dob": {
-            "type": "string",
-            "format": "date",
-            "description": "Date of birth (YYYY-MM-DD)",
-            "example": "1990-05-15"
-          },
-          "skills": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "List of skill names (required for house helpers)",
-            "example": ["cooking", "cleaning", "childcare"]
+          "email": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "email"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email"
           },
           "phone_number": {
-            "type": "string",
-            "description": "Phone number in international format",
-            "example": "+254712345678"
-          },
-          "role": {
-            "type": "string",
-            "enum": ["house_helper", "house_holder"],
-            "description": "User's role in the platform",
-            "example": "house_helper"
-          },
-          "username": {
-            "type": "string",
-            "description": "Optional username (auto-generated if not provided)",
-            "example": "john_doe_123"
-          },
-          "job_type": {
-            "type": "string",
-            "description": "Job type for house helpers",
-            "example": "full_time"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Phone Number"
           },
           "nationality": {
-            "type": "string",
-            "description": "User's nationality",
-            "example": "Kenyan"
-          },
-          "household_size": {
-            "type": "integer",
-            "description": "Number of people in household (for house holders)",
-            "example": 4,
-            "default": 1
-          }
-        }
-      },
-      "SocialAuthInitResponse": {
-        "type": "object",
-        "properties": {
-          "auth_url": {
-            "type": "string",
-            "format": "uri",
-            "description": "OAuth authorization URL",
-            "example": "https://accounts.google.com/oauth/authorize?..."
-          }
-        }
-      },
-      "SocialAuthCompleteResponse": {
-        "type": "object",
-        "properties": {
-          "message": {
-            "type": "string",
-            "description": "Success message",
-            "example": "Social authentication successful"
-          },
-          "tokens": {
-            "$ref": "#/components/schemas/TokenResponse"
-          },
-          "user": {
-            "type": "object",
-            "properties": {
-              "id": {
-                "type": "string",
-                "format": "uuid",
-                "description": "User's unique identifier",
-                "example": "123e4567-e89b-12d3-a456-426614174000"
+            "anyOf": [
+              {
+                "type": "string"
               },
-              "email": {
-                "type": "string",
-                "format": "email",
-                "description": "User's email address",
-                "example": "john.doe@example.com"
-              },
-              "first_name": {
-                "type": "string",
-                "description": "User's first name",
-                "example": "John"
-              },
-              "last_name": {
-                "type": "string",
-                "description": "User's last name",
-                "example": "Doe"
-              },
-              "role": {
-                "type": "string",
-                "enum": ["admin", "house_helper", "house_holder"],
-                "description": "User's role",
-                "example": "house_helper"
-              },
-              "is_active": {
-                "type": "boolean",
-                "description": "Whether user account is active",
-                "example": true
-              },
-              "is_staff": {
-                "type": "boolean",
-                "description": "Whether user is staff",
-                "example": false
-              },
-              "date_joined": {
-                "type": "string",
-                "format": "date-time",
-                "description": "Date user joined the platform",
-                "example": "2024-01-15T10:30:00Z"
-              },
-              "social_provider": {
-                "type": "string",
-                "description": "Social authentication provider",
-                "example": "google"
-              },
-              "social_id": {
-                "type": "string",
-                "description": "Social provider user ID",
-                "example": "google_user_123"
-              },
-              "phone_number": {
-                "type": "string",
-                "description": "User's phone number",
-                "example": "+254712345678"
-              },
-              "dob": {
-                "type": "string",
-                "format": "date",
-                "description": "User's date of birth",
-                "example": "1990-05-15"
+              {
+                "type": "null"
               }
-            }
-          }
-        }
-      },
-      "DeleteAccountResponse": {
-        "type": "object",
-        "properties": {
-          "message": {
-            "type": "string",
-            "description": "Success message",
-            "example": "Account deleted successfully"
+            ],
+            "title": "Nationality"
           },
-          "deleted_at": {
+          "dob": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dob"
+          }
+        },
+        "type": "object",
+        "title": "UserUpdate",
+        "description": "Body for PATCH /account/me. All fields optional; only provided fields are updated."
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      },
+      "VerifyTokenResponse": {
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "title": "User Id",
+            "description": "Application user ID (sub or custom claim)"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Role",
+            "description": "User role: house_helper, house_holder, agent, admin"
+          },
+          "is_active": {
+            "type": "boolean",
+            "title": "Is Active",
+            "description": "Whether the user is active",
+            "default": true
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email",
+            "description": "Email from token or DB"
+          },
+          "extra": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Extra",
+            "description": "Additional claims"
+          }
+        },
+        "type": "object",
+        "required": [
+          "user_id"
+        ],
+        "title": "VerifyTokenResponse",
+        "description": "POST /auth/verify-token \u2014 validate JWT and return user context."
+      },
+      "WaitlistApproveRejectRequest": {
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/WaitlistStatus",
+            "description": "approved | rejected"
+          },
+          "admin_notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Admin Notes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "title": "WaitlistApproveRejectRequest",
+        "description": "Body for PATCH /account/waitlist/{id} (admin). status must be 'approved' or 'rejected'."
+      },
+      "WaitlistEntryResponse": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "user_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "User Id"
+          },
+          "agency_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agency Name"
+          },
+          "years_in_business": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Years In Business"
+          },
+          "approximate_helper_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approximate Helper Count"
+          },
+          "coverage_areas": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coverage Areas"
+          },
+          "referral_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Referral Source"
+          },
+          "status": {
+            "$ref": "#/components/schemas/WaitlistStatus"
+          },
+          "appointment_booked_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Appointment Booked At"
+          },
+          "appointment_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Appointment Url"
+          },
+          "admin_notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Admin Notes"
+          },
+          "submitted_at": {
             "type": "string",
             "format": "date-time",
-            "description": "Timestamp of account deletion",
-            "example": "2024-01-15T10:30:00Z"
+            "title": "Submitted At"
           },
-          "warning": {
+          "updated_at": {
             "type": "string",
-            "description": "Warning about account deletion",
-            "example": "This action is irreversible. All your data has been permanently removed."
+            "format": "date-time",
+            "title": "Updated At"
+          },
+          "reviewed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewed At"
           }
-        }
-      },
-      "RestoreAccountRequest": {
+        },
         "type": "object",
-        "required": ["user_id"],
-        "properties": {
-          "user_id": {
-            "type": "string",
-            "format": "uuid",
-            "description": "UUID of the user account to restore",
-            "example": "123e4567-e89b-12d3-a456-426614174000"
-          }
-        }
+        "required": [
+          "id",
+          "user_id",
+          "status",
+          "submitted_at",
+          "updated_at"
+        ],
+        "title": "WaitlistEntryResponse",
+        "description": "One waitlist entry as returned by POST/GET/PATCH /account/waitlist."
       },
-      "RestoreAccountResponse": {
-        "type": "object",
-        "properties": {
-          "message": {
-            "type": "string",
-            "description": "Success message",
-            "example": "Account restored successfully"
-          },
-          "user_id": {
-            "type": "string",
-            "format": "uuid",
-            "description": "UUID of the restored user account",
-            "example": "123e4567-e89b-12d3-a456-426614174000"
-          }
-        }
+      "WaitlistStatus": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "contacted",
+          "approved",
+          "rejected",
+          "withdrawn"
+        ],
+        "title": "WaitlistStatus"
       },
-      "AccountDeletionInfoResponse": {
-        "type": "object",
+      "WaitlistSubmitRequest": {
         "properties": {
-          "data_to_delete": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "List of data types that will be deleted",
-            "example": ["Profile information", "Chat messages", "Matches", "Verification data"]
+          "agency_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agency Name"
           },
-          "retention_period": {
-            "type": "string",
-            "description": "Data retention period before permanent deletion",
-            "example": "30 days"
+          "years_in_business": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 100.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Years In Business"
           },
-          "warning": {
-            "type": "string",
-            "description": "Warning about account deletion",
-            "example": "Account deletion is permanent and cannot be undone"
+          "approximate_helper_count": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approximate Helper Count"
+          },
+          "coverage_areas": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coverage Areas"
+          },
+          "referral_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Referral Source"
           }
-        }
+        },
+        "type": "object",
+        "title": "WaitlistSubmitRequest",
+        "description": "Body for POST /account/waitlist (agent). All fields optional; used to create or update waitlist entry."
       }
     },
     "securitySchemes": {
-      "firebaseAuth": {
+      "HTTPBearer": {
         "type": "http",
-        "scheme": "bearer",
-        "bearerFormat": "Firebase JWT",
-        "description": "Firebase Authentication token. Include in Authorization header as 'Bearer <token>'"
-      },
-      "bearerAuth": {
-        "type": "http",
-        "scheme": "bearer",
-        "bearerFormat": "JWT",
-        "description": "Standard JWT Bearer token"
+        "scheme": "bearer"
       }
     }
   }

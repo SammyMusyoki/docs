@@ -1,0 +1,303 @@
+---
+title: "Register Device"
+description: "Register a new device or update an existing one. Uses fingerprint then push token for upsert matching."
+openapi: "POST /api/v1/account/devices"
+---
+
+## Overview
+
+Registers a device for push notifications and session tracking. The operation is an **upsert** — if a matching device already exists for this user, it is updated rather than duplicated.
+
+For the standard post-login sync (which both updates `last_login` AND upserts the device), use `POST /account/login` instead. Use `POST /account/devices` when you need to update the device record outside of a login event — for example, when FCM/APNs rotates your push token mid-session.
+
+---
+
+## Service Logic
+
+The `register_device` service function:
+
+<Steps>
+  <Step title="Match by fingerprint (primary lookup)">
+    If `device_fingerprint` is provided:
+    ```sql
+    SELECT * FROM account.user_devices
+    WHERE user_id = ?
+      AND device_fingerprint = ?
+      AND is_active = true
+    LIMIT 1
+    ```
+    If found: updates the existing record (see update fields below), saves, returns.
+  </Step>
+  <Step title="Match by push token (fallback)">
+    If no fingerprint provided but `push_token` is provided:
+    ```sql
+    SELECT * FROM account.user_devices
+    WHERE user_id = ?
+      AND push_token = ?
+    LIMIT 1
+    ```
+    If found: same update, save, return.
+  </Step>
+  <Step title="Create new device (if no match)">
+    If no existing record was found:
+    ```python
+    device = UserDevice(
+        user_id=user.id,
+        platform=body.platform,
+        device_name=body.device_name,
+        device_fingerprint=body.device_fingerprint,
+        push_token=body.push_token,
+        app_version=body.app_version,
+        logto_session_id=body.logto_session_id,
+        last_active_at=datetime.utcnow(),
+    )
+    # save device
+    AccountEvent(type="device_registered", data={platform, device_name})
+    ```
+  </Step>
+  <Step title="Update fields (when existing record found)">
+    Fields updated on an existing record:
+    - `platform` — updated to new value
+    - `device_name` — updated if provided in body
+    - `push_token` — updated if provided in body
+    - `app_version` — updated if provided in body
+    - `logto_session_id` — updated if provided in body
+    - `last_active_at` = `datetime.utcnow()`
+    - `updated_at` = `datetime.utcnow()`
+    - `is_active` = `True` (re-activates if somehow set to false)
+
+    No `device_registered` event is logged for updates — only for new devices.
+  </Step>
+</Steps>
+
+Returns `201 Created` with the `DeviceResponse`.
+
+---
+
+## Request Body
+
+<ParamField body="platform" type="string" required>
+  Device platform. One of: `android`, `ios`, `web`.
+</ParamField>
+
+<ParamField body="device_name" type="string" optional>
+  Human-readable device name. Maximum 200 characters. Examples: `"iPhone 15 Pro"`, `"Pixel 7"`, `"Chrome on MacBook Pro"`. Displayed in the `GET /account/devices` response.
+</ParamField>
+
+<ParamField body="device_fingerprint" type="string" optional>
+  A stable unique identifier for the physical device. Maximum 255 characters.
+
+  This is the **primary upsert key**. It should not change across app reinstalls, push token rotations, or sessions. Persist it in iOS Keychain or Android Keystore.
+
+  Without a fingerprint, each call that doesn't match an existing push token creates a new device record — leading to duplicates.
+</ParamField>
+
+<ParamField body="push_token" type="string" optional>
+  FCM token (Android) or APNs token (iOS). Changes when the push service rotates it. Providing it here updates the stored token, ensuring the user continues to receive push notifications.
+
+  Omit for web sessions.
+</ParamField>
+
+<ParamField body="app_version" type="string" optional>
+  App version string. Maximum 20 characters. Example: `"2.1.0"`.
+</ParamField>
+
+<ParamField body="logto_session_id" type="string" optional>
+  The LogTo SDK session identifier. Maximum 255 characters. Allows correlation between LogTo sessions and AFP device records.
+</ParamField>
+
+---
+
+## Examples
+
+<CodeGroup>
+```bash curl
+curl -X POST https://api.mdadda.com/api/v1/account/devices \
+  -H "Authorization: Bearer YOUR_JWT" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "platform": "ios",
+    "device_name": "iPhone 15 Pro",
+    "device_fingerprint": "ios_stable_device_id_persisted_in_keychain",
+    "push_token": "apns_token_from_apple",
+    "app_version": "2.1.0"
+  }'
+```
+
+```javascript JavaScript
+// Typical use: update push token after FCM/APNs rotation
+const newPushToken = await messaging().getToken();
+
+await fetch("https://api.mdadda.com/api/v1/account/devices", {
+  method: "POST",
+  headers: {
+    Authorization: `Bearer ${token}`,
+    "Content-Type": "application/json",
+  },
+  body: JSON.stringify({
+    platform: "android",
+    device_fingerprint: await Keystore.get("device_fingerprint"),
+    push_token: newPushToken,
+    app_version: APP_VERSION,
+  }),
+});
+```
+
+```python Python
+import httpx
+
+response = httpx.post(
+    "https://api.mdadda.com/api/v1/account/devices",
+    headers={
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json",
+    },
+    json={
+        "platform": "android",
+        "device_name": "Pixel 7",
+        "device_fingerprint": "stable_unique_id",
+        "push_token": "fcm_token",
+        "app_version": "2.1.0",
+    },
+)
+response.raise_for_status()
+device = response.json()
+print(f"Device ID: {device['id']}")
+```
+</CodeGroup>
+
+### Success Response (201 Created)
+
+```json
+{
+  "id": "029a3b4c-5d6e-7f8a-9b0c-1d2e3f4a5b6c",
+  "user_id": "018f2e1a-2b3c-7d4e-8f9a-0b1c2d3e4f5a",
+  "platform": "ios",
+  "device_name": "iPhone 15 Pro",
+  "app_version": "2.1.0",
+  "is_active": true,
+  "last_active_at": "2024-06-01T08:22:00Z",
+  "created_at": "2024-03-10T14:00:00Z"
+}
+```
+
+<Note>
+`push_token` and `device_fingerprint` are NOT in the response. Store them locally — you provided them, you already have them.
+</Note>
+
+---
+
+## Fingerprint Strategy
+
+The `device_fingerprint` is the most important field for avoiding duplicate device records. Here is how to generate and persist it:
+
+<Tabs>
+  <Tab title="iOS (Swift)">
+    ```swift
+    import Security
+
+    func getOrCreateDeviceFingerprint() -> String {
+        let keychainKey = "com.mdadda.device_fingerprint"
+
+        // Try to read existing fingerprint
+        if let existing = KeychainHelper.read(key: keychainKey) {
+            return existing
+        }
+
+        // Generate new UUID and persist
+        let fingerprint = UUID().uuidString
+        KeychainHelper.write(key: keychainKey, value: fingerprint)
+        return fingerprint
+    }
+    ```
+
+    Using Keychain ensures the fingerprint persists across app reinstalls (if `kSecAttrAccessibleAfterFirstUnlock` and iCloud Keychain are set appropriately).
+  </Tab>
+  <Tab title="Android (Kotlin)">
+    ```kotlin
+    import android.security.keystore.KeyGenParameterSpec
+    import androidx.security.crypto.EncryptedSharedPreferences
+
+    fun getOrCreateDeviceFingerprint(context: Context): String {
+        val prefs = EncryptedSharedPreferences.create(
+            "device_prefs",
+            MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
+            context,
+            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+        )
+
+        return prefs.getString("device_fingerprint", null)
+            ?: UUID.randomUUID().toString().also {
+                prefs.edit().putString("device_fingerprint", it).apply()
+            }
+    }
+    ```
+  </Tab>
+  <Tab title="Flutter">
+    ```dart
+    import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+    import 'package:uuid/uuid.dart';
+
+    final _storage = const FlutterSecureStorage();
+    const _key = 'device_fingerprint';
+
+    Future<String> getOrCreateDeviceFingerprint() async {
+      final existing = await _storage.read(key: _key);
+      if (existing != null) return existing;
+
+      final fingerprint = const Uuid().v4();
+      await _storage.write(key: _key, value: fingerprint);
+      return fingerprint;
+    }
+    ```
+  </Tab>
+</Tabs>
+
+---
+
+## Push Token Refresh Handling
+
+FCM and APNs periodically rotate push tokens. When the token changes, call this endpoint to update it:
+
+```javascript
+// Register FCM token refresh listener (React Native Firebase)
+messaging().onTokenRefresh(async (newToken) => {
+  const fingerprint = await SecureStorage.get("device_fingerprint");
+  const token = await logtoClient.getAccessToken(API_RESOURCE);
+
+  await fetch("/api/v1/account/devices", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      platform: "android",
+      device_fingerprint: fingerprint,
+      push_token: newToken,
+    }),
+  });
+});
+```
+
+---
+
+## `POST /account/devices` vs. `POST /account/login`
+
+| | `POST /account/devices` | `POST /account/login` |
+|--|------------------------|----------------------|
+| Updates `last_login` | No | Yes |
+| Writes `login` audit event | No | Yes |
+| Upserts device | Yes | Yes |
+| Writes `device_registered` event | Yes (new devices only) | Yes (new devices only) |
+| Use when | Push token refresh, standalone device registration | After every sign-in |
+
+---
+
+## Errors
+
+| HTTP | Cause |
+|------|-------|
+| `401` | Invalid/expired token or inactive account |
+| `422` | Invalid `platform` value |

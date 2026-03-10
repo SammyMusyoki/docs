@@ -1,0 +1,313 @@
+---
+title: "Errors"
+description: "Complete error reference — HTTP status codes, error shapes, OTP rate limits, validation errors, and debugging strategies."
+---
+
+## Error Shapes
+
+The AFP API uses two distinct error shapes depending on where the error originates:
+
+<Tabs>
+  <Tab title="Application Error (400 / 401 / 403 / 404)">
+    Raised by route handlers and service layer when a business rule fails. The `detail` field is always a single human-readable string.
+
+    ```json
+    {
+      "detail": "No active OTP found. Please request a new code."
+    }
+    ```
+
+    These errors are intentional — they describe a specific condition your code should handle.
+  </Tab>
+  <Tab title="Validation Error (422)">
+    Raised by Pydantic when the request body fails schema validation before the service layer is even called. The `detail` field is an array — each item describes one failing field.
+
+    ```json
+    {
+      "detail": [
+        {
+          "loc": ["body", "role"],
+          "msg": "value is not a valid enumeration member; permitted: 'house_helper', 'house_holder', 'agent'",
+          "type": "type_error.enum"
+        },
+        {
+          "loc": ["body", "new_password"],
+          "msg": "ensure this value has at least 8 characters",
+          "type": "value_error.any_str.min_length",
+          "ctx": { "limit_value": 8 }
+        }
+      ]
+    }
+    ```
+
+    The `loc` array tells you exactly where the problem is:
+    - `["body", "field_name"]` — a field in the JSON body
+    - `["body", "nested", "field"]` — a nested field
+    - `["query", "param_name"]` — a query parameter
+    - `["path", "param_name"]` — a path parameter
+  </Tab>
+</Tabs>
+
+---
+
+## HTTP Status Codes
+
+### 200 OK
+
+Request succeeded. The response body contains the full resource.
+
+### 201 Created
+
+A new resource was created. The response body contains the new resource.
+
+Returned by: `POST /account/register` (new user), `POST /account/devices` (new device).
+
+### 202 Accepted
+
+The request was accepted. Processing may be deferred. No resource in the body.
+
+Returned by: `POST /account/password/reset-request` — always, regardless of whether the email is registered. This is intentional to prevent email enumeration.
+
+```json
+{
+  "message": "If an account with that email exists, a reset code has been sent to that email address."
+}
+```
+
+### 204 No Content
+
+The operation succeeded and there is no response body. Do not attempt to parse the body.
+
+Returned by: `DELETE /account/me`, `DELETE /account/devices/{device_id}`.
+
+---
+
+### 400 Bad Request
+
+An application-level check failed. The `detail` string describes the specific problem. These are expected errors that your application should handle gracefully.
+
+| `detail` message | Cause |
+|------------------|-------|
+| `An email address is required to send an email OTP.` | `POST /account/otp/send` with `channel=email` but the user has no email on their record |
+| `A phone number is required to send an SMS OTP.` | `POST /account/otp/send` with `channel=sms` but no `phone_number` in the request body |
+| `Maximum resend limit reached. Please try again later.` | OTP resend attempted after hitting the 3-resend maximum. Wait for the OTP to expire and request a new one. |
+| `Resend cooldown active. Please wait 60 seconds.` | OTP resend attempted within 60 seconds of the last send |
+| `No active OTP found. Please request a new code.` | `POST /account/otp/verify` called with no unexpired, unconsumed OTP record for that user and purpose |
+| `Too many failed attempts. Please request a new code.` | OTP verify attempted after 5 failed attempts. The OTP is locked — a new one must be requested. |
+| `Invalid OTP.` | Wrong code submitted, or address mismatch between send and verify |
+| `status must be 'approved' or 'rejected'` | Waitlist review body has `status: "pending"` — only `approved` or `rejected` are accepted |
+
+---
+
+### 401 Unauthorized
+
+The request lacked valid authentication. This can mean several different things:
+
+| `detail` message | Cause | Fix |
+|------------------|-------|-----|
+| `Missing or invalid authorization header` | No `Authorization` header, or not `Bearer <token>` format | Add `Authorization: Bearer <jwt>` |
+| `Token validation failed: Signature verification failed` | Token was tampered with or signed by an unknown key | Re-acquire a fresh token from LogTo |
+| `Token validation failed: Token has expired` | The `exp` claim is in the past | Refresh the token |
+| `Token validation failed: Invalid audience` | Token `aud` does not match `LOGTO_API_RESOURCE` | Include `resource=https://api.mdadda.com/api/v1` when requesting the token from LogTo |
+| `Token validation failed: Invalid issuer` | Token `iss` does not match `LOGTO_JWT_ISSUER` | Verify `LOGTO_ENDPOINT` env var matches your LogTo tenant URL |
+| `JWT missing 'sub'` | The token has no `sub` claim | Indicates a misconfigured token — check LogTo M2M app settings |
+| `Email is not verified in your current session. Please verify your email first.` | `POST /account/email/verify` called but the JWT's `email_verified` claim is `false` | User must complete LogTo's email verification flow and get a fresh JWT first |
+| `Inactive account` | `is_active = false` on the user row | Account was soft-deleted; requires admin reactivation |
+
+---
+
+### 403 Forbidden
+
+The JWT is valid and the user is active, but the endpoint requires a role the user does not have.
+
+```json
+{ "detail": "Forbidden" }
+```
+
+| Endpoint | Required role |
+|----------|---------------|
+| `POST /account/waitlist` | `agent` |
+| `GET /account/waitlist` | `admin` |
+| `PATCH /account/waitlist/{id}` | `admin` |
+| All other `/account/*` endpoints | Any authenticated active user |
+
+---
+
+### 404 Not Found
+
+The requested resource does not exist, or exists but belongs to a different user.
+
+| `detail` message | When |
+|------------------|------|
+| `Device not found` | `DELETE /account/devices/{id}` — device doesn't exist or belongs to another user |
+| `Waitlist entry not found` | `PATCH /account/waitlist/{id}` — no entry with that ID |
+
+<Note>
+The API intentionally returns 404 (not 403) when you attempt to access a resource owned by another user. This prevents leaking whether the resource ID exists at all. This is standard for ownership-scoped endpoints.
+</Note>
+
+---
+
+### 422 Unprocessable Entity
+
+Pydantic schema validation failed before the service layer was called. The `detail` array lists each failing field.
+
+```json
+{
+  "detail": [
+    {
+      "loc": ["body", "new_password"],
+      "msg": "ensure this value has at least 8 characters",
+      "type": "value_error.any_str.min_length",
+      "ctx": { "limit_value": 8 }
+    }
+  ]
+}
+```
+
+Common validation error types:
+
+| `type` | Meaning |
+|--------|---------|
+| `value_error.missing` | Required field not provided |
+| `type_error.enum` | Value not in the allowed enum set |
+| `value_error.any_str.min_length` | String is shorter than the minimum |
+| `value_error.any_str.max_length` | String exceeds the maximum length |
+| `value_error.email` | String is not a valid email address |
+| `type_error.integer` | Field expected an integer, got something else |
+| `value_error.date` | Field expected `YYYY-MM-DD` format |
+
+---
+
+### 500 Internal Server Error
+
+An unexpected error occurred on the server. This should not happen in normal operation.
+
+```json
+{ "detail": "Internal server error" }
+```
+
+If you receive a `500`, check the API status page. If the error is reproducible, contact the development team with the request details, timestamp, and any request IDs from response headers.
+
+---
+
+## OTP Error Reference
+
+OTP operations have their own rate-limiting rules. Here is every OTP-specific error with the exact trigger condition:
+
+<AccordionGroup>
+  <Accordion title="No active OTP found (400)">
+    **Trigger:** `POST /account/otp/verify` is called but there is no OTP record that is:
+    - for this user and purpose
+    - `is_consumed = false`
+    - `expires_at > now()`
+
+    This happens when: the OTP expired (10 minutes), the OTP was already consumed, or the user never called `send` first.
+
+    **Fix:** Call `POST /account/otp/send` to generate a new code.
+  </Accordion>
+
+  <Accordion title="Too many failed attempts (400)">
+    **Trigger:** `POST /account/otp/verify` is called and the OTP record's `attempts` field is already `>= 5`.
+
+    Each wrong code or address mismatch increments `attempts`. After 5 failures, the OTP is permanently locked regardless of whether it has expired.
+
+    **Fix:** Call `POST /account/otp/send` to generate a new code. The old locked OTP becomes irrelevant.
+  </Accordion>
+
+  <Accordion title="Invalid OTP (400)">
+    **Trigger:** Two conditions cause this:
+    1. **Wrong code** — `SHA-256(submitted_code) != otp_hash` stored in the record
+    2. **Address mismatch** — for `channel=email`, the user's JWT email doesn't match `otp_verifications.email`; for `channel=sms`, the `phone_number` in the body doesn't match `otp_verifications.phone_number`
+
+    Both cases increment `attempts`. After 5, the OTP is locked.
+  </Accordion>
+
+  <Accordion title="Resend cooldown active (400)">
+    **Trigger:** `POST /account/otp/send` is called when an active OTP already exists AND fewer than 60 seconds have passed since it was last sent (either `created_at` or `last_resent_at`).
+
+    **Fix:** Wait the remaining cooldown time (up to 60 seconds) before calling send again.
+  </Accordion>
+
+  <Accordion title="Maximum resend limit reached (400)">
+    **Trigger:** `POST /account/otp/send` is called when `resend_count >= 3` on the active OTP record.
+
+    Each resend increments `resend_count`. After 3 resends, the user must wait for the current OTP to expire before a new one can be created.
+
+    **Fix:** Wait for the current OTP to expire (up to 10 minutes from last send), then call send again.
+  </Accordion>
+</AccordionGroup>
+
+### OTP Rate Limits Summary
+
+| Limit | Value | What happens when exceeded |
+|-------|-------|---------------------------|
+| OTP expiry | 10 minutes | Returns "No active OTP found" — must request a new one |
+| Max failed verify attempts | 5 | OTP locked — must request a new one |
+| Resend cooldown | 60 seconds | Returns "Resend cooldown active" |
+| Max resends per OTP | 3 | Returns "Maximum resend limit reached" — wait for expiry |
+
+---
+
+## Password Error Reference
+
+These errors come from `POST /account/password/reset`:
+
+| `detail` message | Cause |
+|------------------|-------|
+| `No account found with this email address.` | No `User` row with that email in the database |
+| `No active reset code found. Please request a new one.` | No unexpired, unconsumed OTP with `purpose=password_reset` for this email |
+| `Invalid reset code.` | Wrong code submitted, or email mismatch between request and reset endpoints |
+| `Too many failed attempts. Please request a new reset code.` | 5 wrong code attempts — OTP is locked |
+
+---
+
+## Device Error Reference
+
+| `detail` message | Endpoint | Cause |
+|------------------|----------|-------|
+| `Device not found` | `DELETE /account/devices/{id}` | No device with that UUID, or the device belongs to a different user |
+
+---
+
+## Waitlist Error Reference
+
+| `detail` message | Endpoint | Cause |
+|------------------|----------|-------|
+| `Waitlist entry not found` | `PATCH /account/waitlist/{id}` | No waitlist entry with that UUID |
+| `status must be 'approved' or 'rejected'` | `PATCH /account/waitlist/{id}` | Body has `status: "pending"` or any value other than the two allowed |
+
+---
+
+## Debugging Guide
+
+<Steps>
+  <Step title="Check the detail field">
+    For 4xx errors, the `detail` field always contains a specific explanation. Read it before doing anything else. For 422 errors, inspect each item in the `detail` array — `loc` tells you exactly which field failed.
+  </Step>
+  <Step title="For 401 errors — decode the JWT">
+    Use [jwt.io](https://jwt.io) or your platform's JWT library to inspect the token's claims. Verify:
+    - `exp` is in the future (Unix timestamp)
+    - `aud` contains `https://api.mdadda.com/api/v1`
+    - `iss` matches your LogTo tenant endpoint
+    - `sub` is present and non-empty
+  </Step>
+  <Step title="For persistent 401 errors — check health">
+    Call `GET /account/health` (no auth required). If `status` is not `healthy`, the server's LogTo configuration is incorrect. Check `LOGTO_ENDPOINT`, `LOGTO_API_RESOURCE`, and `LOGTO_ENABLED` environment variables.
+  </Step>
+  <Step title="For OTP errors — track state">
+    OTP errors depend on state that changes between requests. Track which step the user is on:
+    - Did they call send? How long ago?
+    - How many verify attempts have they made?
+    - Have they hit the resend limit?
+
+    When in doubt, let the user request a fresh code rather than retrying the current one.
+  </Step>
+  <Step title="For 422 errors — validate before sending">
+    Use the `loc` and `type` fields to identify the field and constraint. Common mistakes:
+    - Sending `role: "admin"` in register (not in the enum for public registration)
+    - Sending `dob` in the wrong format (must be `YYYY-MM-DD`)
+    - Missing `phone_number` when `channel=sms`
+    - Sending `code` with fewer or more than 6 characters
+  </Step>
+</Steps>

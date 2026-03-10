@@ -1,0 +1,765 @@
+---
+title: "React / Next.js Integration"
+description: "Complete guide to integrating the AFP API in a React or Next.js application using LogTo."
+---
+
+## Overview
+
+This guide covers everything you need to integrate the AFP API into a React or Next.js application. By the end, you will have:
+
+- LogTo authentication wired up with PKCE
+- An AFP API client with automatic token injection and 401 retry
+- A complete onboarding flow (register + login sync)
+- OTP verification for phone and email
+- Device session management
+
+<Note>
+The AFP API never issues tokens. All authentication is handled by LogTo. The AFP API validates your LogTo JWT on every request.
+</Note>
+
+---
+
+## Prerequisites
+
+- A LogTo tenant with a Single Page Application or Traditional Web configured
+- The AFP API resource registered in LogTo (`https://api.mdadda.com/api/v1`)
+- Node.js 18+ and a React 18+ or Next.js 13+ project
+
+---
+
+## Setup
+
+### Install Dependencies
+
+<Tabs>
+  <Tab title="React (SPA)">
+    ```bash
+    npm install @logto/react axios
+    ```
+  </Tab>
+  <Tab title="Next.js (App Router)">
+    ```bash
+    npm install @logto/next axios
+    ```
+  </Tab>
+</Tabs>
+
+### Environment Variables
+
+Create `.env.local` in your project root:
+
+```bash .env.local
+# LogTo configuration
+NEXT_PUBLIC_LOGTO_ENDPOINT=https://your-tenant.logto.app
+NEXT_PUBLIC_LOGTO_APP_ID=your-logto-app-id
+NEXT_PUBLIC_LOGTO_REDIRECT_URI=http://localhost:3000/callback
+NEXT_PUBLIC_LOGTO_POST_LOGOUT_URI=http://localhost:3000
+
+# AFP API
+NEXT_PUBLIC_AFP_API_BASE_URL=https://api.mdadda.com/api/v1
+NEXT_PUBLIC_AFP_API_RESOURCE=https://api.mdadda.com/api/v1
+```
+
+<Warning>
+Never put secret keys in `NEXT_PUBLIC_*` variables — these are bundled into the client. The variables above are safe because they are all public configuration values (no secrets).
+</Warning>
+
+---
+
+## LogTo Provider Setup
+
+### React (SPA)
+
+```tsx src/main.tsx
+import React from "react";
+import ReactDOM from "react-dom/client";
+import { LogtoProvider, LogtoConfig } from "@logto/react";
+import App from "./App";
+
+const logtoConfig: LogtoConfig = {
+  endpoint: import.meta.env.VITE_LOGTO_ENDPOINT,
+  appId: import.meta.env.VITE_LOGTO_APP_ID,
+  resources: [import.meta.env.VITE_AFP_API_RESOURCE],
+  scopes: ["openid", "profile", "email", "offline_access"],
+};
+
+ReactDOM.createRoot(document.getElementById("root")!).render(
+  <LogtoProvider config={logtoConfig}>
+    <App />
+  </LogtoProvider>
+);
+```
+
+### Next.js (App Router)
+
+```tsx src/app/providers.tsx
+"use client";
+
+import { LogtoProvider, LogtoConfig } from "@logto/next/client";
+
+const logtoConfig: LogtoConfig = {
+  endpoint: process.env.NEXT_PUBLIC_LOGTO_ENDPOINT!,
+  appId: process.env.NEXT_PUBLIC_LOGTO_APP_ID!,
+  resources: [process.env.NEXT_PUBLIC_AFP_API_RESOURCE!],
+  scopes: ["openid", "profile", "email", "offline_access"],
+};
+
+export function Providers({ children }: { children: React.ReactNode }) {
+  return <LogtoProvider config={logtoConfig}>{children}</LogtoProvider>;
+}
+```
+
+```tsx src/app/layout.tsx
+import { Providers } from "./providers";
+
+export default function RootLayout({
+  children,
+}: {
+  children: React.ReactNode;
+}) {
+  return (
+    <html lang="en">
+      <body>
+        <Providers>{children}</Providers>
+      </body>
+    </html>
+  );
+}
+```
+
+---
+
+## AFP API Client
+
+Set up an Axios instance with automatic Bearer token injection and 401 retry logic.
+
+```typescript src/lib/apiClient.ts
+import axios, {
+  AxiosInstance,
+  AxiosRequestConfig,
+  InternalAxiosRequestConfig,
+} from "axios";
+
+const BASE_URL =
+  process.env.NEXT_PUBLIC_AFP_API_BASE_URL ?? "https://api.mdadda.com/api/v1";
+const AFP_RESOURCE =
+  process.env.NEXT_PUBLIC_AFP_API_RESOURCE ??
+  "https://api.mdadda.com/api/v1";
+
+// This will be injected by the LogTo hook in the app — see useApiClient below
+type GetAccessTokenFn = (resource: string) => Promise<string | undefined>;
+type SignOutFn = (redirectUri: string) => Promise<void>;
+
+export function createApiClient(
+  getAccessToken: GetAccessTokenFn,
+  signOut: SignOutFn
+): AxiosInstance {
+  const client = axios.create({
+    baseURL: BASE_URL,
+    headers: {
+      "Content-Type": "application/json",
+    },
+  });
+
+  // Request interceptor: attach Bearer token
+  client.interceptors.request.use(
+    async (config: InternalAxiosRequestConfig) => {
+      const token = await getAccessToken(AFP_RESOURCE);
+      if (token) {
+        config.headers.Authorization = `Bearer ${token}`;
+      }
+      return config;
+    },
+    (error) => Promise.reject(error)
+  );
+
+  // Response interceptor: handle 401 (token expired mid-session)
+  let isRefreshing = false;
+
+  client.interceptors.response.use(
+    (response) => response,
+    async (error) => {
+      const originalRequest: AxiosRequestConfig & { _retry?: boolean } =
+        error.config;
+
+      if (error.response?.status === 401 && !originalRequest._retry) {
+        if (isRefreshing) {
+          // Another refresh is already in flight — fail fast
+          return Promise.reject(error);
+        }
+
+        originalRequest._retry = true;
+        isRefreshing = true;
+
+        try {
+          // LogTo SDK will use the refresh token to get a new access token
+          const newToken = await getAccessToken(AFP_RESOURCE);
+          isRefreshing = false;
+
+          if (newToken && originalRequest.headers) {
+            originalRequest.headers.Authorization = `Bearer ${newToken}`;
+            return client(originalRequest);
+          }
+        } catch (refreshError) {
+          isRefreshing = false;
+          // Refresh failed — redirect to sign-in
+          await signOut(window.location.origin);
+          return Promise.reject(refreshError);
+        }
+      }
+
+      return Promise.reject(error);
+    }
+  );
+
+  return client;
+}
+```
+
+### useApiClient Hook
+
+```typescript src/hooks/useApiClient.ts
+import { useMemo } from "react";
+import { useLogto } from "@logto/react";
+import { createApiClient } from "../lib/apiClient";
+
+export function useApiClient() {
+  const { getAccessToken, signOut } = useLogto();
+
+  return useMemo(
+    () => createApiClient(getAccessToken, signOut),
+    [getAccessToken, signOut]
+  );
+}
+```
+
+---
+
+## Authentication Flow
+
+The complete onboarding sequence every new user goes through:
+
+<Steps>
+  <Step title="Sign in with LogTo">
+    The user clicks sign in. LogTo handles the PKCE flow and redirects back with an authorization code.
+
+    ```tsx src/components/SignInButton.tsx
+    import { useLogto } from "@logto/react";
+
+    export function SignInButton() {
+      const { signIn } = useLogto();
+
+      return (
+        <button
+          onClick={() =>
+            signIn(process.env.NEXT_PUBLIC_LOGTO_REDIRECT_URI!)
+          }
+        >
+          Sign In
+        </button>
+      );
+    }
+    ```
+  </Step>
+  <Step title="Handle the callback">
+    ```tsx src/app/callback/page.tsx
+    "use client";
+
+    import { useEffect } from "react";
+    import { useHandleSignInCallback } from "@logto/react";
+    import { useRouter } from "next/navigation";
+
+    export default function CallbackPage() {
+      const router = useRouter();
+      const { isLoading } = useHandleSignInCallback(() => {
+        router.push("/onboarding");
+      });
+
+      if (isLoading) return <div>Completing sign in...</div>;
+      return null;
+    }
+    ```
+  </Step>
+  <Step title="Register with AFP API">
+    After LogTo authentication, create the AFP user row. This is idempotent — safe to call on every app launch.
+
+    ```tsx src/app/onboarding/page.tsx
+    "use client";
+
+    import { useRegisterUser } from "../../hooks/useRegisterUser";
+
+    export default function OnboardingPage() {
+      const { register, isLoading, error } = useRegisterUser();
+
+      const handleRoleSelect = async (role: string) => {
+        await register(role);
+      };
+
+      return (
+        <div>
+          <h1>Choose your role</h1>
+          <button onClick={() => handleRoleSelect("house_holder")}>
+            I need help at home
+          </button>
+          <button onClick={() => handleRoleSelect("house_helper")}>
+            I provide home services
+          </button>
+          {error && <p>Error: {error.message}</p>}
+        </div>
+      );
+    }
+    ```
+  </Step>
+  <Step title="Sync login with AFP API">
+    After registration, sync the login to record `last_login` and register the device.
+  </Step>
+</Steps>
+
+---
+
+## Core Hooks
+
+### useRegisterUser
+
+```typescript src/hooks/useRegisterUser.ts
+import { useState, useCallback } from "react";
+import { useRouter } from "next/navigation";
+import { useApiClient } from "./useApiClient";
+
+interface RegisterResponse {
+  id: string;
+  email: string;
+  role: string;
+  first_name: string;
+  last_name: string;
+}
+
+export function useRegisterUser() {
+  const api = useApiClient();
+  const router = useRouter();
+  const [isLoading, setIsLoading] = useState(false);
+  const [error, setError] = useState<Error | null>(null);
+
+  const register = useCallback(
+    async (role: string) => {
+      setIsLoading(true);
+      setError(null);
+
+      try {
+        const { data } = await api.post<RegisterResponse>(
+          "/account/register",
+          { role }
+        );
+
+        // Sync login (records last_login, registers web device)
+        await api.post("/account/login", { platform: "web" });
+
+        // Store user in local state / context
+        router.push("/dashboard");
+        return data;
+      } catch (err: any) {
+        const message =
+          err.response?.data?.detail ?? "Registration failed. Please try again.";
+        setError(new Error(message));
+        throw err;
+      } finally {
+        setIsLoading(false);
+      }
+    },
+    [api, router]
+  );
+
+  return { register, isLoading, error };
+}
+```
+
+### useCurrentUser
+
+```typescript src/hooks/useCurrentUser.ts
+import { useState, useEffect } from "react";
+import { useLogto } from "@logto/react";
+import { useApiClient } from "./useApiClient";
+
+export interface AfpUser {
+  id: string;
+  email: string;
+  first_name: string;
+  last_name: string;
+  role: string;
+  phone_number: string | null;
+  is_active: boolean;
+  is_email_verified: boolean;
+  is_phone_verified: boolean;
+  last_login: string | null;
+  date_joined: string;
+}
+
+export function useCurrentUser() {
+  const { isAuthenticated, isLoading: logtoLoading } = useLogto();
+  const api = useApiClient();
+  const [user, setUser] = useState<AfpUser | null>(null);
+  const [isLoading, setIsLoading] = useState(false);
+  const [error, setError] = useState<Error | null>(null);
+
+  useEffect(() => {
+    if (!isAuthenticated || logtoLoading) return;
+
+    setIsLoading(true);
+    api
+      .get<AfpUser>("/account/me")
+      .then(({ data }) => setUser(data))
+      .catch((err) => {
+        if (err.response?.status === 404) {
+          // User not registered yet — redirect to onboarding
+          setError(new Error("not_registered"));
+        } else {
+          setError(new Error(err.response?.data?.detail ?? "Failed to load user"));
+        }
+      })
+      .finally(() => setIsLoading(false));
+  }, [isAuthenticated, logtoLoading]);
+
+  const refetch = async () => {
+    const { data } = await api.get<AfpUser>("/account/me");
+    setUser(data);
+    return data;
+  };
+
+  return { user, isLoading, error, refetch };
+}
+```
+
+### Complete Onboarding Hook
+
+```typescript src/hooks/useOnboarding.ts
+import { useCallback } from "react";
+import { useLogto } from "@logto/react";
+import { useApiClient } from "./useApiClient";
+
+export function useOnboarding() {
+  const { isAuthenticated } = useLogto();
+  const api = useApiClient();
+
+  /**
+   * Run on every app launch after authentication.
+   * register is idempotent — safe to call even if the user already exists.
+   */
+  const runOnboarding = useCallback(
+    async (role: string) => {
+      if (!isAuthenticated) throw new Error("Not authenticated");
+
+      // Step 1: Create AFP user row (no-op if already exists)
+      const { data: user } = await api.post("/account/register", { role });
+
+      // Step 2: Sync login (records last_login, registers web session)
+      const { data: loginResult } = await api.post("/account/login", {
+        platform: "web",
+      });
+
+      return { user, loginResult };
+    },
+    [isAuthenticated, api]
+  );
+
+  return { runOnboarding };
+}
+```
+
+---
+
+## OTP Verification
+
+### Phone Verification
+
+```typescript src/hooks/usePhoneVerification.ts
+import { useState } from "react";
+import { useApiClient } from "./useApiClient";
+
+export function usePhoneVerification() {
+  const api = useApiClient();
+  const [isSending, setIsSending] = useState(false);
+  const [isVerifying, setIsVerifying] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const sendOtp = async (phoneNumber: string) => {
+    setIsSending(true);
+    setError(null);
+    try {
+      await api.post("/account/otp/send", {
+        phone_number: phoneNumber,
+        otp_type: "phone_verification",
+      });
+    } catch (err: any) {
+      setError(err.response?.data?.detail ?? "Failed to send OTP");
+      throw err;
+    } finally {
+      setIsSending(false);
+    }
+  };
+
+  const verifyOtp = async (phoneNumber: string, code: string) => {
+    setIsVerifying(true);
+    setError(null);
+    try {
+      const { data } = await api.post("/account/otp/verify", {
+        phone_number: phoneNumber,
+        code,
+        otp_type: "phone_verification",
+      });
+      return data;
+    } catch (err: any) {
+      const detail = err.response?.data?.detail;
+      if (err.response?.status === 400) {
+        setError("Invalid or expired code. Please try again.");
+      } else {
+        setError(detail ?? "Verification failed");
+      }
+      throw err;
+    } finally {
+      setIsVerifying(false);
+    }
+  };
+
+  return { sendOtp, verifyOtp, isSending, isVerifying, error };
+}
+```
+
+### Phone Verification Component
+
+```tsx src/components/PhoneVerification.tsx
+import { useState } from "react";
+import { usePhoneVerification } from "../hooks/usePhoneVerification";
+import { useCurrentUser } from "../hooks/useCurrentUser";
+
+export function PhoneVerification() {
+  const [phone, setPhone] = useState("");
+  const [code, setCode] = useState("");
+  const [codeSent, setCodeSent] = useState(false);
+  const { sendOtp, verifyOtp, isSending, isVerifying, error } =
+    usePhoneVerification();
+  const { refetch } = useCurrentUser();
+
+  const handleSend = async () => {
+    await sendOtp(phone);
+    setCodeSent(true);
+  };
+
+  const handleVerify = async () => {
+    await verifyOtp(phone, code);
+    await refetch(); // Refresh user to get updated is_phone_verified
+  };
+
+  return (
+    <div>
+      {!codeSent ? (
+        <>
+          <input
+            type="tel"
+            placeholder="+1234567890"
+            value={phone}
+            onChange={(e) => setPhone(e.target.value)}
+          />
+          <button onClick={handleSend} disabled={isSending}>
+            {isSending ? "Sending..." : "Send OTP"}
+          </button>
+        </>
+      ) : (
+        <>
+          <input
+            type="text"
+            placeholder="Enter 6-digit code"
+            value={code}
+            onChange={(e) => setCode(e.target.value)}
+            maxLength={6}
+          />
+          <button onClick={handleVerify} disabled={isVerifying}>
+            {isVerifying ? "Verifying..." : "Verify"}
+          </button>
+          <button onClick={() => setCodeSent(false)}>Resend code</button>
+        </>
+      )}
+      {error && <p className="error">{error}</p>}
+    </div>
+  );
+}
+```
+
+---
+
+## Device Management
+
+```typescript src/hooks/useDevices.ts
+import { useState, useEffect } from "react";
+import { useApiClient } from "./useApiClient";
+
+export interface Device {
+  id: string;
+  platform: string;
+  device_name: string | null;
+  app_version: string | null;
+  is_active: boolean;
+  last_active_at: string;
+  created_at: string;
+}
+
+export function useDevices() {
+  const api = useApiClient();
+  const [devices, setDevices] = useState<Device[]>([]);
+  const [isLoading, setIsLoading] = useState(false);
+
+  const fetchDevices = async () => {
+    setIsLoading(true);
+    try {
+      const { data } = await api.get<Device[]>("/account/devices");
+      setDevices(data);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const revokeDevice = async (deviceId: string) => {
+    await api.delete(`/account/devices/${deviceId}`);
+    setDevices((prev) => prev.filter((d) => d.id !== deviceId));
+  };
+
+  useEffect(() => {
+    fetchDevices();
+  }, []);
+
+  return { devices, isLoading, revokeDevice, refetch: fetchDevices };
+}
+```
+
+---
+
+## Error Handling
+
+<AccordionGroup>
+  <Accordion title="401 — Token expired (mid-session)">
+    The `apiClient.ts` interceptor handles this automatically: it calls `getAccessToken()` again (which uses the refresh token), then retries the original request. You only need to handle the case where the refresh itself fails — the interceptor redirects to sign-in in that case.
+
+    If you want to show a "Session expired" message instead of a silent redirect:
+
+    ```typescript
+    client.interceptors.response.use(
+      (res) => res,
+      async (error) => {
+        if (error.response?.status === 401) {
+          // Emit an event your UI can listen for
+          window.dispatchEvent(new CustomEvent("afp:session-expired"));
+        }
+        return Promise.reject(error);
+      }
+    );
+    ```
+  </Accordion>
+  <Accordion title="403 — Wrong role">
+    A 403 means the authenticated user's role does not have permission for the requested resource. Redirect to a role-appropriate page.
+
+    ```typescript
+    if (error.response?.status === 403) {
+      const user = await api.get("/account/me");
+      router.push(`/${user.data.role}/dashboard`);
+    }
+    ```
+  </Accordion>
+  <Accordion title="400 — OTP errors">
+    OTP endpoints return 400 with a `detail` string for invalid or expired codes. Map these to user-friendly messages:
+
+    ```typescript
+    const OTP_ERROR_MESSAGES: Record<string, string> = {
+      "OTP expired": "Your code has expired. Please request a new one.",
+      "Invalid OTP": "That code is incorrect. Please check and try again.",
+      "Too many attempts": "Too many failed attempts. Please wait before trying again.",
+    };
+
+    try {
+      await api.post("/account/otp/verify", { code, phone_number });
+    } catch (err: any) {
+      const detail = err.response?.data?.detail ?? "";
+      const message = OTP_ERROR_MESSAGES[detail] ?? "Verification failed.";
+      setErrorMessage(message);
+    }
+    ```
+  </Accordion>
+  <Accordion title="404 — User not registered">
+    If `GET /account/me` returns 404, the LogTo user exists but has not completed AFP registration. Redirect to onboarding.
+
+    ```typescript
+    try {
+      const { data } = await api.get("/account/me");
+      return data;
+    } catch (err: any) {
+      if (err.response?.status === 404) {
+        router.push("/onboarding");
+        return null;
+      }
+      throw err;
+    }
+    ```
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## Protected Route Pattern
+
+```tsx src/components/ProtectedRoute.tsx
+"use client";
+
+import { useEffect } from "react";
+import { useLogto } from "@logto/react";
+import { useRouter } from "next/navigation";
+import { useCurrentUser } from "../hooks/useCurrentUser";
+
+interface ProtectedRouteProps {
+  children: React.ReactNode;
+  requiredRole?: string;
+}
+
+export function ProtectedRoute({ children, requiredRole }: ProtectedRouteProps) {
+  const { isAuthenticated, isLoading: logtoLoading } = useLogto();
+  const { user, isLoading: userLoading, error } = useCurrentUser();
+  const router = useRouter();
+
+  useEffect(() => {
+    if (logtoLoading || userLoading) return;
+
+    if (!isAuthenticated) {
+      router.push("/");
+      return;
+    }
+
+    if (error?.message === "not_registered") {
+      router.push("/onboarding");
+      return;
+    }
+
+    if (requiredRole && user?.role !== requiredRole) {
+      router.push("/unauthorized");
+    }
+  }, [isAuthenticated, logtoLoading, user, userLoading, error]);
+
+  if (logtoLoading || userLoading) return <div>Loading...</div>;
+
+  return <>{children}</>;
+}
+```
+
+---
+
+## Complete .env.local Reference
+
+```bash .env.local
+# ─── LogTo ───────────────────────────────────────────────────────────────────
+NEXT_PUBLIC_LOGTO_ENDPOINT=https://your-tenant.logto.app
+NEXT_PUBLIC_LOGTO_APP_ID=your_logto_app_id
+NEXT_PUBLIC_LOGTO_REDIRECT_URI=http://localhost:3000/callback
+NEXT_PUBLIC_LOGTO_POST_LOGOUT_URI=http://localhost:3000
+
+# ─── AFP API ─────────────────────────────────────────────────────────────────
+# The API resource must match the 'aud' claim in your LogTo access tokens.
+# Register this exact URL as an API resource in your LogTo Console.
+NEXT_PUBLIC_AFP_API_BASE_URL=https://api.mdadda.com/api/v1
+NEXT_PUBLIC_AFP_API_RESOURCE=https://api.mdadda.com/api/v1
+```

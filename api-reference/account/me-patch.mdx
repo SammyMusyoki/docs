@@ -1,0 +1,239 @@
+---
+title: "Update Profile"
+description: "Partially update the current user's profile fields. Only send the fields you want to change."
+openapi: "PATCH /api/v1/account/me"
+---
+
+## Overview
+
+Updates one or more fields on the current user's profile. This is a **partial update** — only the fields you include in the request body are changed. Fields you omit are left exactly as they are.
+
+The service layer enforces a whitelist of updatable fields. Any field not on the list is silently ignored, even if included in the body. This prevents injection of sensitive fields like `role`, `is_active`, or `is_superuser`.
+
+---
+
+## Service Logic
+
+The `update_me` service function:
+
+<Steps>
+  <Step title="Load user from DB">
+    Fetches the current `User` row via the `get_current_user_db` dependency.
+  </Step>
+  <Step title="Apply whitelisted fields">
+    Iterates the request body. For each field in the body, checks it against `ALLOWED_UPDATE_FIELDS`:
+
+    ```python
+    ALLOWED_UPDATE_FIELDS = {
+        "first_name",
+        "last_name",
+        "email",
+        "phone_number",
+        "nationality",
+        "dob",
+    }
+    ```
+
+    Fields not in this set are silently skipped. `role`, `is_active`, `logto_uid`, `id`, and all other fields cannot be updated this way.
+  </Step>
+  <Step title="Set updated_at">
+    Sets `user.updated_at = datetime.utcnow()`.
+  </Step>
+  <Step title="Save to DB">
+    Persists the changes to `account.users`.
+  </Step>
+  <Step title="Log audit event">
+    Creates `AccountEvent(type=profile_updated, data=the_payload)` — the event data contains the exact fields that were sent in the request body.
+  </Step>
+</Steps>
+
+---
+
+## Updatable Fields
+
+<ParamField body="first_name" type="string" optional>
+  User's first name. Maximum 150 characters.
+</ParamField>
+
+<ParamField body="last_name" type="string" optional>
+  User's last name. Maximum 150 characters.
+</ParamField>
+
+<ParamField body="email" type="string (email)" optional>
+  User's email address. Must be a valid email format. Maximum 254 characters.
+
+  **Important:** this only updates the database record. It does NOT update the email in LogTo. If the user's JWT still carries the old email, the JWT email and DB email will diverge. Always use the DB email (from `GET /account/me`) as the source of truth — particularly for OTP delivery.
+
+  Updating email here does NOT trigger re-verification. If you need to verify the new email, the user must update it in LogTo first and then call `POST /account/email/verify` after getting a new JWT.
+</ParamField>
+
+<ParamField body="phone_number" type="string" optional>
+  User's phone number. Maximum 20 characters.
+
+  **Important:** setting `phone_number` here does NOT set `is_phone_verified = true`. The verification flag is only set by successfully completing the OTP flow (`POST /account/otp/send` → `POST /account/otp/verify` with `purpose=phone_verification`).
+
+  You can use this to store a phone number without verifying it, but gating any feature on `is_phone_verified` will still require the full OTP flow.
+</ParamField>
+
+<ParamField body="nationality" type="string" optional>
+  User's nationality. Free-text string. Maximum 64 characters.
+</ParamField>
+
+<ParamField body="dob" type="string (date)" optional>
+  Date of birth in `YYYY-MM-DD` format. Example: `"1990-04-15"`.
+</ParamField>
+
+---
+
+## Examples
+
+<CodeGroup>
+```bash curl
+# Update only the fields you want to change
+curl -X PATCH https://api.mdadda.com/api/v1/account/me \
+  -H "Authorization: Bearer YOUR_JWT" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "first_name": "Jane",
+    "last_name": "Doe",
+    "nationality": "Kenyan",
+    "dob": "1992-08-23"
+  }'
+```
+
+```javascript JavaScript
+const updates = {
+  first_name: "Jane",
+  last_name: "Doe",
+  nationality: "Kenyan",
+  dob: "1992-08-23",
+};
+
+const response = await fetch("https://api.mdadda.com/api/v1/account/me", {
+  method: "PATCH",
+  headers: {
+    Authorization: `Bearer ${token}`,
+    "Content-Type": "application/json",
+  },
+  body: JSON.stringify(updates),
+});
+
+const updatedUser = await response.json();
+console.log("Updated at:", updatedUser.updated_at);
+```
+
+```python Python
+import httpx
+
+response = httpx.patch(
+    "https://api.mdadda.com/api/v1/account/me",
+    headers={
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json",
+    },
+    json={
+        "first_name": "Jane",
+        "last_name": "Doe",
+        "nationality": "Kenyan",
+        "dob": "1992-08-23",
+    },
+)
+response.raise_for_status()
+updated_user = response.json()
+```
+</CodeGroup>
+
+### Success Response (200 OK)
+
+The full updated `UserResponse` object:
+
+```json
+{
+  "id": "018f2e1a-2b3c-7d4e-8f9a-0b1c2d3e4f5a",
+  "logto_uid": "usr_abc123xyz",
+  "email": "ada@example.com",
+  "username": null,
+  "first_name": "Jane",
+  "last_name": "Doe",
+  "dob": "1992-08-23",
+  "nationality": "Kenyan",
+  "role": "house_holder",
+  "is_active": true,
+  "is_email_verified": true,
+  "is_phone_verified": false,
+  "is_identity_verified": false,
+  "phone_number": null,
+  "profile_photo_public_id": null,
+  "date_joined": "2024-01-15T10:30:00Z",
+  "last_login": "2024-06-01T08:22:00Z",
+  "updated_at": "2024-06-01T14:35:00Z"
+}
+```
+
+---
+
+## Field-Level Notes
+
+### Updating Email
+
+```javascript
+// Update DB email
+await fetch("https://api.mdadda.com/api/v1/account/me", {
+  method: "PATCH",
+  headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+  body: JSON.stringify({ email: "new-email@example.com" }),
+});
+
+// The JWT still has the OLD email until the user logs out and back in.
+// Always read email from GET /account/me, not from the JWT.
+```
+
+<Warning>
+If you update `email` via this endpoint and then call `POST /account/otp/send` with `channel=email`, the OTP goes to the **database email** (the new one). But if you call `POST /account/email/verify`, it reads the `email_verified` claim from the JWT, which was issued against the **old email**. Coordinate email changes carefully across LogTo and the database.
+</Warning>
+
+### Updating Phone Number (Without Verification)
+
+```javascript
+// Store a phone number in the DB (unverified)
+await fetch("https://api.mdadda.com/api/v1/account/me", {
+  method: "PATCH",
+  headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+  body: JSON.stringify({ phone_number: "+254712345678" }),
+});
+
+// is_phone_verified is still false after this.
+// To verify the phone, use the OTP flow.
+```
+
+### Silently Ignored Fields
+
+```javascript
+// These fields are silently ignored — no error, no effect:
+await fetch("https://api.mdadda.com/api/v1/account/me", {
+  method: "PATCH",
+  headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+  body: JSON.stringify({
+    first_name: "Jane",      // Applied
+    role: "admin",           // Silently ignored
+    is_active: false,        // Silently ignored
+    is_superuser: true,      // Silently ignored
+  }),
+});
+// Only first_name is updated
+```
+
+---
+
+## Audit
+
+Every call to this endpoint logs a `profile_updated` AccountEvent. The event's `data` field contains the exact payload you sent — so only the fields you changed are recorded, not the full user object.
+
+---
+
+## Errors
+
+| HTTP | `detail` | Cause |
+|------|----------|-------|
+| `401` | Auth error | Invalid/expired token or inactive account |
+| `422` | Validation error | Invalid `email` format, `dob` not in `YYYY-MM-DD`, string too long |

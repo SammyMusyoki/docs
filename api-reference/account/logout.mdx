@@ -1,0 +1,269 @@
+---
+title: "Logout"
+description: "Revoke a device session server-side and log the logout event."
+openapi: "POST /api/v1/account/logout"
+---
+
+## Overview
+
+Calling this endpoint tells the server the user has signed out. It writes a `logout` audit event and, if a `device_id` is provided, marks that device as revoked (`is_active=false`). The device will no longer appear in `GET /account/devices` and push notifications to it will not be delivered.
+
+**Always call this endpoint on sign-out** — even if you discard the JWT client-side. Dropping a token client-side alone does not update the device record or write to the audit log.
+
+<Note>
+This endpoint requires a valid JWT — the user must still be authenticated to record a logout. Call it before clearing tokens from local storage.
+</Note>
+
+---
+
+## Service Logic
+
+<Steps>
+  <Step title="Extract sub from JWT">
+    The route resolves the JWT via standard auth middleware. The `sub` claim is extracted to identify the requesting user.
+  </Step>
+  <Step title="Look up User by logto_uid">
+    Queries `account.users WHERE logto_uid = sub`. If the user row is not found (e.g., a registered LogTo user who never completed registration), this step is **silently skipped** — no error is raised. The function proceeds to step 5.
+  </Step>
+  <Step title="Device revocation (if device_id provided)">
+    If `device_id` is present in the request body:
+
+    1. Looks up the `UserDevice` row by ID
+    2. Performs an ownership check: `device.user_id == authenticated_user.id`
+    3. If owned: calls `logout_device()` → sets `is_active=False`, `revoked_at=now()`
+    4. If not owned or not found: **silently skipped** — no `403` is raised
+
+    This prevents leaking information about whether a given device ID exists.
+  </Step>
+  <Step title="Write logout audit event">
+    Always logs `AccountEvent(event_type=logout, ip_address=request.client.host, user_agent=request.headers["user-agent"])` — regardless of whether device revocation occurred or the user row was found.
+  </Step>
+  <Step title="Return success">
+    Returns `{"message": "Logged out successfully"}` unconditionally.
+  </Step>
+</Steps>
+
+---
+
+## Request Body
+
+<ParamField body="device_id" type="string (UUID)" optional>
+  The UUID of the device to revoke. Obtain this from the `device.id` field returned by `POST /account/login` or `GET /account/devices`. If omitted, the logout audit event is still written but no device is revoked.
+</ParamField>
+
+---
+
+## Response
+
+The response is always the same, regardless of whether a device was revoked.
+
+```json
+{
+  "message": "Logged out successfully"
+}
+```
+
+---
+
+## Examples
+
+<Tabs>
+  <Tab title="Mobile: logout + revoke device">
+    The standard mobile app logout: log the server-side event, revoke the current device, then clear local credentials.
+
+    <CodeGroup>
+    ```bash curl
+    curl -X POST https://api.mdadda.com/api/v1/account/logout \
+      -H "Authorization: Bearer YOUR_JWT" \
+      -H "Content-Type: application/json" \
+      -d '{"device_id": "018f2e1a-2b3c-7d4e-8f9a-0b1c2d3e4f5a"}'
+    ```
+
+    ```javascript JavaScript
+    // Retrieve the device ID stored during login
+    const deviceId = localStorage.getItem("afp_device_id");
+
+    const response = await fetch(
+      "https://api.mdadda.com/api/v1/account/logout",
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ device_id: deviceId }),
+      }
+    );
+
+    // Server-side done — now clear client-side state
+    localStorage.removeItem("afp_device_id");
+    await logtoClient.signOut("https://yourapp.com");
+    ```
+
+    ```dart Flutter
+    final deviceId = await secureStorage.read(key: 'afp_device_id');
+
+    await dio.post(
+      '/account/logout',
+      data: {'device_id': deviceId},
+      options: Options(
+        headers: {'Authorization': 'Bearer $accessToken'},
+      ),
+    );
+
+    // Clear local state
+    await secureStorage.deleteAll();
+    await logtoClient.signOut();
+    ```
+    </CodeGroup>
+  </Tab>
+  <Tab title="Web: logout without device">
+    For web sessions or when no `device_id` is available, omit the body. The audit event is still recorded.
+
+    <CodeGroup>
+    ```bash curl
+    curl -X POST https://api.mdadda.com/api/v1/account/logout \
+      -H "Authorization: Bearer YOUR_JWT"
+    ```
+
+    ```javascript JavaScript
+    await fetch("https://api.mdadda.com/api/v1/account/logout", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    });
+
+    // Sign out of LogTo session
+    await logtoClient.signOut(window.location.origin);
+    ```
+    </CodeGroup>
+  </Tab>
+</Tabs>
+
+---
+
+## Logout vs. Device Revocation
+
+These two operations are related but distinct. Choose the right one based on the user's intent:
+
+| Operation | Endpoint | Updates `last_login` | Writes `logout` event | Revokes device |
+|-----------|----------|---------------------|----------------------|----------------|
+| User signs out of current session | `POST /account/logout` | No | Yes (always) | Yes (if `device_id` provided) |
+| Admin/user removes another device | `DELETE /account/devices/{id}` | No | No | Yes (always) |
+
+**Use `POST /account/logout`** when the user actively signs out of the current session on their own device.
+
+**Use `DELETE /account/devices/{id}`** for "remove other sessions" — when you want to revoke a device that is not the current one. For example, a device management screen where the user clicks "Log out" next to an unfamiliar device.
+
+---
+
+## "Log Out All Devices" Pattern
+
+To sign the user out of every active session across all devices:
+
+```javascript
+// Step 1: Fetch all active devices
+const devicesRes = await fetch(
+  "https://api.mdadda.com/api/v1/account/devices",
+  { headers: { Authorization: `Bearer ${accessToken}` } }
+);
+const devices = await devicesRes.json();
+
+// Step 2: Revoke every device (including current)
+await Promise.all(
+  devices.map((device) =>
+    fetch(
+      `https://api.mdadda.com/api/v1/account/devices/${device.id}`,
+      {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${accessToken}` },
+      }
+    )
+  )
+);
+
+// Step 3: Log the logout event for the current session
+await fetch("https://api.mdadda.com/api/v1/account/logout", {
+  method: "POST",
+  headers: { Authorization: `Bearer ${accessToken}` },
+});
+
+// Step 4: Sign out of LogTo
+await logtoClient.signOut(window.location.origin);
+```
+
+---
+
+## Audit Events Written
+
+| Event type | Condition |
+|------------|-----------|
+| `logout` | Always — every call to this endpoint, regardless of device outcome |
+| `device_revoked` | Only when `device_id` is provided, the device exists, and it is owned by the authenticated user |
+
+---
+
+## Also Revoke the LogTo Session
+
+`POST /account/logout` only handles the AFP server-side state. The LogTo session (and the refresh token held by the LogTo SDK) remain active until you also call LogTo's sign-out.
+
+<Warning>
+After calling `POST /account/logout`, you must also call `logtoClient.signOut()` (or the equivalent for your platform) to revoke the LogTo session and invalidate the refresh token. Failing to do so means the user can silently re-authenticate without credentials and obtain a new access token.
+</Warning>
+
+<Tabs>
+  <Tab title="React / Next.js">
+    ```typescript
+    import { useLogto } from "@logto/react";
+
+    const { signOut } = useLogto();
+
+    async function handleLogout() {
+      const deviceId = localStorage.getItem("afp_device_id");
+
+      // 1. AFP server-side logout
+      await fetch("https://api.mdadda.com/api/v1/account/logout", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ device_id: deviceId }),
+      });
+
+      // 2. LogTo session revocation
+      await signOut("https://yourapp.com/signed-out");
+    }
+    ```
+  </Tab>
+  <Tab title="Flutter">
+    ```dart
+    Future<void> handleLogout() async {
+      final deviceId = await secureStorage.read(key: 'afp_device_id');
+
+      // 1. AFP server-side logout
+      await dio.post('/account/logout', data: {'device_id': deviceId});
+
+      // 2. LogTo session revocation
+      await logtoClient.signOut();
+
+      // 3. Clear local storage
+      await secureStorage.deleteAll();
+    }
+    ```
+  </Tab>
+</Tabs>
+
+---
+
+## Error Responses
+
+| HTTP Status | `detail` | Cause |
+|-------------|----------|-------|
+| `401` | `Missing or invalid authorization header` | No Bearer token in the `Authorization` header |
+| `401` | `Token validation failed: ...` | Token is expired, has an invalid signature, or wrong audience |
+
+<Note>
+If you provide a `device_id` that does not exist or belongs to another user, the endpoint returns `200 OK` — it does not return a `404` or `403`. This is by design: the logout event is still logged, and no information about the device ID is leaked to the caller.
+</Note>

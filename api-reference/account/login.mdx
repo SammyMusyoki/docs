@@ -1,0 +1,289 @@
+---
+title: "Post-Login Sync"
+description: "Sync last_login, upsert the device record, and write a login audit event after every LogTo authentication."
+openapi: "POST /api/v1/account/login"
+---
+
+## Overview
+
+Call this endpoint immediately after every successful LogTo sign-in. It does three things atomically:
+
+1. Updates `User.last_login` to now
+2. Upserts the device record (by fingerprint → by push token → creates new)
+3. Logs a `login` AccountEvent with IP address and user agent
+
+This is **not** an authentication endpoint — LogTo handles auth. This is a sync endpoint that keeps the AFP database up to date after authentication has already succeeded.
+
+---
+
+## Service Logic
+
+The `sync_login` service function runs in three steps:
+
+### Step 1 — Update last_login
+
+```python
+user.last_login = datetime.utcnow()
+user.updated_at = datetime.utcnow()
+# save to DB
+```
+
+### Step 2 — Device upsert logic
+
+The upsert order is deterministic:
+
+```
+1. If device_fingerprint provided:
+   → Query: WHERE user_id=? AND device_fingerprint=? AND is_active=true
+   → If found: update (last_active_at, push_token, app_version, logto_session_id, is_active=True)
+
+2. Elif push_token provided:
+   → Query: WHERE user_id=? AND push_token=?
+   → If found: same update
+
+3. If no match found AND (platform or device_name or push_token is provided):
+   → Create new UserDevice row
+   → Log AccountEvent(device_registered)
+
+4. If only platform="web" with no fingerprint, name, or push_token:
+   → No device created. Returns null for device in response.
+```
+
+This logic means:
+- **Same fingerprint every login** → one device record, updated in place
+- **Rotated push token, same fingerprint** → existing record updated with new push token
+- **No fingerprint, same push token** → existing record updated
+- **No fingerprint, no push token, basic web session** → no device record created
+
+### Step 3 — Login audit event
+
+```python
+AccountEvent(
+    type="login",
+    user_id=user.id,
+    ip_address=request.client.host,
+    user_agent=request.headers.get("user-agent"),
+)
+```
+
+---
+
+## Request Body
+
+<ParamField body="platform" type="string" default="web">
+  Device platform. One of: `android`, `ios`, `web`.
+</ParamField>
+
+<ParamField body="device_name" type="string" optional>
+  Human-readable device name. Example: `"iPhone 15 Pro"`, `"Pixel 7"`, `"Chrome on MacBook"`. Maximum 200 characters. Displayed in the active devices list.
+</ParamField>
+
+<ParamField body="device_fingerprint" type="string" optional>
+  A stable unique identifier for the physical device. This should NOT change across app reinstalls or token refreshes. Maximum 255 characters.
+
+  This is the **primary upsert key**. Always provide it for mobile apps. Without it, each login creates a new device record or falls back to push token matching.
+
+  Recommended generation: hash of device hardware identifiers (Android `ANDROID_ID`, iOS `identifierForVendor` with Keychain persistence). Libraries like `device_info_plus` on Flutter can provide this.
+</ParamField>
+
+<ParamField body="push_token" type="string" optional>
+  FCM token (Android) or APNs token (iOS) for push notifications. This rotates when the push service refreshes it. Providing it on every login ensures the stored token stays current.
+
+  For web sessions, omit this field.
+</ParamField>
+
+<Partml body="app_version" type="string" optional>
+  Your app's version string. Example: `"2.1.0"`. Maximum 20 characters. Useful for debugging push notification issues and tracking version adoption.
+</Partml>
+
+<ParamField body="logto_session_id" type="string" optional>
+  The LogTo SDK session identifier, if available. Maximum 255 characters. Allows correlation between LogTo sessions and AFP device records.
+</ParamField>
+
+---
+
+## Response Fields
+
+`LoginSyncResponse` contains two objects:
+
+### `user` — UserResponse
+
+The full user profile. Same schema as `GET /account/me`. The `last_login` field will reflect the timestamp just set.
+
+### `device` — DeviceResponse | null
+
+The upserted or created device record. `null` if no device was created or found (web session with no fingerprint/push token).
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `id` | `UUID` | Device ID — store this client-side for logout/revocation |
+| `user_id` | `UUID` | The owning user's internal ID |
+| `platform` | `string` | `android`, `ios`, or `web` |
+| `device_name` | `string \| null` | Human-readable name |
+| `app_version` | `string \| null` | App version at last login |
+| `is_active` | `boolean` | Always `true` here |
+| `last_active_at` | `datetime` | Updated on this call |
+| `created_at` | `datetime` | When the device was first registered |
+
+<Note>
+`push_token` and `device_fingerprint` are NOT returned in the response — they are treated as sensitive session data. Store them locally on the device for your own use, not from the API response.
+</Note>
+
+---
+
+## Examples
+
+<CodeGroup>
+```bash curl
+curl -X POST https://api.mdadda.com/api/v1/account/login \
+  -H "Authorization: Bearer YOUR_JWT" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "platform": "android",
+    "device_name": "Pixel 7",
+    "device_fingerprint": "a1b2c3d4e5f6unique",
+    "push_token": "fcm_token_from_firebase",
+    "app_version": "2.1.0",
+    "logto_session_id": "session_id_from_logto_sdk"
+  }'
+```
+
+```javascript JavaScript
+// Gather device info using a library like device_info_plus
+const deviceInfo = await getDeviceInfo();
+const pushToken = await getFCMToken();
+const logtoSessionId = await logtoClient.getSessionId();
+
+const response = await fetch(
+  "https://api.mdadda.com/api/v1/account/login",
+  {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      platform: "android",
+      device_name: deviceInfo.name,
+      device_fingerprint: deviceInfo.fingerprint,
+      push_token: pushToken,
+      app_version: APP_VERSION,
+      logto_session_id: logtoSessionId,
+    }),
+  }
+);
+
+const { user, device } = await response.json();
+
+// Store device ID for later logout
+if (device) {
+  await SecureStorage.set("current_device_id", device.id);
+}
+```
+
+```python Python
+import httpx
+
+response = httpx.post(
+    "https://api.mdadda.com/api/v1/account/login",
+    headers={
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json",
+    },
+    json={
+        "platform": "android",
+        "device_name": "Pixel 7",
+        "device_fingerprint": "a1b2c3d4e5f6unique",
+        "push_token": "fcm_token",
+        "app_version": "2.1.0",
+    },
+)
+response.raise_for_status()
+data = response.json()
+user = data["user"]
+device = data["device"]
+```
+</CodeGroup>
+
+### Web Session (no device)
+
+```bash
+curl -X POST https://api.mdadda.com/api/v1/account/login \
+  -H "Authorization: Bearer YOUR_JWT" \
+  -H "Content-Type: application/json" \
+  -d '{"platform": "web"}'
+```
+
+```json
+{
+  "user": { "id": "...", "last_login": "2024-06-01T08:22:00Z", "..." },
+  "device": null
+}
+```
+
+### Success Response (mobile)
+
+```json
+{
+  "user": {
+    "id": "018f2e1a-2b3c-7d4e-8f9a-0b1c2d3e4f5a",
+    "email": "ada@example.com",
+    "first_name": "Ada",
+    "last_name": "Lovelace",
+    "role": "house_holder",
+    "last_login": "2024-06-01T08:22:00Z",
+    "is_email_verified": true,
+    "is_phone_verified": true
+  },
+  "device": {
+    "id": "029a3b4c-5d6e-7f8a-9b0c-1d2e3f4a5b6c",
+    "user_id": "018f2e1a-2b3c-7d4e-8f9a-0b1c2d3e4f5a",
+    "platform": "android",
+    "device_name": "Pixel 7",
+    "app_version": "2.1.0",
+    "is_active": true,
+    "last_active_at": "2024-06-01T08:22:00Z",
+    "created_at": "2024-01-20T09:00:00Z"
+  }
+}
+```
+
+---
+
+## Why `device_fingerprint` Matters
+
+Without a stable fingerprint, every login call creates a new device record:
+
+| Scenario | Fingerprint | Push token | Result |
+|----------|------------|------------|--------|
+| First login, mobile | `fp_abc` | `push_123` | Creates new device |
+| Second login, same device | `fp_abc` | `push_123` | Updates existing device |
+| Token rotated by FCM | `fp_abc` | `push_456` | Updates existing device (fingerprint matched) |
+| App reinstalled, no fingerprint | — | `push_789` | Creates new device |
+| App reinstalled, fingerprint persisted in Keychain | `fp_abc` | `push_789` | Updates existing device |
+
+Persist the fingerprint in iOS Keychain or Android Keystore so it survives reinstalls.
+
+---
+
+## When to Call
+
+Call `POST /account/login`:
+- Immediately after every successful LogTo sign-in
+- On app launch when restoring an existing session (the user is already signed in)
+- After a token refresh that results in a new LogTo session
+
+Do NOT call it:
+- On every API request (it is a sync, not auth)
+- When only refreshing an access token (unless it results in a new session)
+
+---
+
+## `POST /account/login` vs. `POST /account/devices`
+
+| | `POST /account/login` | `POST /account/devices` |
+|--|----------------------|------------------------|
+| Updates `last_login` | Yes | No |
+| Writes `login` event | Yes | No |
+| Upserts device | Yes | Yes |
+| Use when | After every sign-in | Mid-session push token refresh, or standalone device registration |

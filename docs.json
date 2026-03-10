@@ -1,7 +1,7 @@
 {
   "$schema": "https://mintlify.com/docs.json",
   "theme": "mint",
-  "name": "Mdadda API Documentation",
+  "name": "Mdadda AFP API",
   "colors": {
     "primary": "#16A34A",
     "light": "#07C983",
@@ -14,7 +14,7 @@
         "tab": "Guides",
         "groups": [
           {
-            "group": "Getting started",
+            "group": "Getting Started",
             "pages": [
               "index",
               "quickstart",
@@ -22,48 +22,73 @@
             ]
           },
           {
-            "group": "Customization",
+            "group": "Integration",
             "pages": [
-              "essentials/settings",
-              "essentials/navigation"
-            ]
-          },
-          {
-            "group": "Writing content",
-            "pages": [
-              "essentials/markdown",
-              "essentials/code",
-              "essentials/images",
-              "essentials/reusable-snippets"
-            ]
-          },
-          {
-            "group": "AI tools",
-            "pages": [
-              "ai-tools/cursor",
-              "ai-tools/claude-code",
-              "ai-tools/windsurf"
+              "guides/integration",
+              "guides/react",
+              "guides/flutter"
             ]
           }
         ]
       },
       {
-        "tab": "API reference",
+        "tab": "API Reference",
         "groups": [
           {
-            "group": "API documentation",
+            "group": "Overview",
             "pages": [
               "api-reference/introduction",
-              "api-reference/authentication"
+              "api-reference/authentication",
+              "api-reference/errors"
             ]
           },
           {
-            "group": "Endpoints",
+            "group": "Account",
             "pages": [
-              "api-reference/endpoint/get",
-              "api-reference/endpoint/create",
-              "api-reference/endpoint/delete",
-              "api-reference/endpoint/webhook"
+              "api-reference/account/register",
+              "api-reference/account/me-get",
+              "api-reference/account/me-patch",
+              "api-reference/account/me-delete",
+              "api-reference/account/login",
+              "api-reference/account/verify-token",
+              "api-reference/account/logout",
+              "api-reference/account/health"
+            ]
+          },
+          {
+            "group": "OTP",
+            "pages": [
+              "api-reference/account/otp-send",
+              "api-reference/account/otp-verify"
+            ]
+          },
+          {
+            "group": "Password",
+            "pages": [
+              "api-reference/account/password-reset-request",
+              "api-reference/account/password-reset"
+            ]
+          },
+          {
+            "group": "Email Verification",
+            "pages": [
+              "api-reference/account/email-verify"
+            ]
+          },
+          {
+            "group": "Devices",
+            "pages": [
+              "api-reference/account/devices-list",
+              "api-reference/account/devices-register",
+              "api-reference/account/devices-revoke"
+            ]
+          },
+          {
+            "group": "Waitlist",
+            "pages": [
+              "api-reference/account/waitlist-submit",
+              "api-reference/account/waitlist-list",
+              "api-reference/account/waitlist-review"
             ]
           }
         ]
@@ -72,19 +97,14 @@
     "global": {
       "anchors": [
         {
-          "anchor": "Documentation",
-          "href": "https://mintlify.com/docs",
-          "icon": "book-open-cover"
+          "anchor": "GitHub",
+          "href": "https://github.com/mdadda",
+          "icon": "github"
         },
         {
-          "anchor": "Community",
-          "href": "https://mintlify.com/community",
-          "icon": "slack"
-        },
-        {
-          "anchor": "Blog",
-          "href": "https://mintlify.com/blog",
-          "icon": "newspaper"
+          "anchor": "Support",
+          "href": "mailto:developers@mdadda.com",
+          "icon": "envelope"
         }
       ]
     }
@@ -97,7 +117,7 @@
     "links": [
       {
         "label": "Support",
-        "href": "mailto:support@mdadda.com"
+        "href": "mailto:developers@mdadda.com"
       }
     ],
     "primary": {
@@ -115,15 +135,15 @@
   "openapi": "api-reference/openapi.json",
   "contextual": {
     "options": [
-     "copy",
-     "view",
-     "chatgpt",
-     "claude",
-     "perplexity",
-     "mcp",
-     "cursor",
-     "vscode"
-   ]
+      "copy",
+      "view",
+      "chatgpt",
+      "claude",
+      "perplexity",
+      "mcp",
+      "cursor",
+      "vscode"
+    ]
   },
   "footer": {
     "socials": {

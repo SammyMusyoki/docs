@@ -1,94 +1,136 @@
 ---
-title: 'Development'
-description: 'Preview changes locally to update your docs'
+title: "Local Development"
+description: "Run the AFP API locally against a real database"
 ---
 
-<Info>
-  **Prerequisites**:
-  - Node.js version 19 or higher
-  - A docs repository with a `docs.json` file
-</Info>
+## Prerequisites
 
-Follow these steps to install and run Mintlify on your operating system.
+- Python 3.11+
+- PostgreSQL 14+ (with the `account` schema)
+- A LogTo tenant (or mock JWKS endpoint for offline testing)
 
-<Steps>
-<Step title="Install the Mintlify CLI">
+## Step 1 — Clone and install dependencies
 
 ```bash
-npm i -g mint
+git clone https://github.com/mdadda/afp-mdadda-api.git
+cd afp-mdadda-api
+python -m venv venv
+source venv/bin/activate       # Windows: venv\Scripts\activate
+pip install -r requirements.txt
 ```
-</Step>
 
-<Step title="Preview locally">
+## Step 2 — Configure environment variables
 
-Navigate to your docs directory where your `docs.json` file is located, and run the following command:
+Copy the example env file and fill in your values:
 
 ```bash
-mint dev
+cp .env.example .env
 ```
 
-A local preview of your documentation will be available at `http://localhost:3000`.
-
-</Step>
-</Steps>
-
-## Custom ports
-
-By default, Mintlify uses port 3000. You can customize the port Mintlify runs on by using the `--port` flag. For example, to run Mintlify on port 3333, use this command:
+Required variables:
 
 ```bash
-mint dev --port 3333
+# Database
+DATABASE_URL=postgresql+asyncpg://postgres:password@localhost:5432/mdadda
+
+# LogTo
+LOGTO_ENDPOINT=https://your-tenant.logto.app
+LOGTO_API_RESOURCE=https://api.mdadda.com/api/v1   # your API resource indicator
+LOGTO_APP_ID=your-logto-app-id                       # optional — for JWT audience check
+
+# App
+SECRET_KEY=change-me-in-production
+ENVIRONMENT=development
 ```
 
-If you attempt to run Mintlify on a port that's already in use, it will use the next available port:
+<Note>
+  `LOGTO_JWT_ISSUER` is derived from `LOGTO_ENDPOINT` automatically. You only
+  need to set it explicitly if your issuer URL differs from the endpoint.
+</Note>
 
-```md
-Port 3000 is already in use. Trying 3001 instead.
-```
+## Step 3 — Create the database schema
 
-## Mintlify versions
-
-Please note that each CLI release is associated with a specific version of Mintlify. If your local preview does not align with the production version, please update the CLI:
+The API uses an `account` PostgreSQL schema. Run Alembic migrations to create all tables:
 
 ```bash
-npm mint update
+alembic upgrade head
 ```
 
-## Validating links
+Migrations run in order (`001_account_module`, `002_otp_channel`, …). Each migration is reversible with `alembic downgrade -1`.
 
-The CLI can assist with validating links in your documentation. To identify any broken links, use the following command:
+## Step 4 — Start the development server
 
 ```bash
-mint broken-links
+uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```
 
-## Deployment
+The API is now available at `http://localhost:8000`. Interactive docs are at:
 
-If the deployment is successful, you should see the following:
+- Swagger UI: `http://localhost:8000/docs`
+- ReDoc: `http://localhost:8000/redoc`
 
-<Frame>
-  <img src="/images/checks-passed.png" alt="Screenshot of a deployment confirmation message that says All checks have passed." style={{ borderRadius: '0.5rem' }} />
-</Frame>
+## Verifying the setup
 
-## Code formatting
+Check that LogTo is configured correctly:
 
-We suggest using extensions on your IDE to recognize and format MDX. If you're a VSCode user, consider the [MDX VSCode extension](https://marketplace.visualstudio.com/items?itemName=unifiedjs.vscode-mdx) for syntax highlighting, and [Prettier](https://marketplace.visualstudio.com/items?itemName=esbenp.prettier-vscode) for code formatting.
+```bash
+curl http://localhost:8000/api/v1/account/health
+```
 
-## Troubleshooting
+A `"status": "healthy"` response means the API can reach your LogTo JWKS endpoint.
 
-<AccordionGroup>
-  <Accordion title='Error: Could not load the "sharp" module using the darwin-arm64 runtime'>
+## Running tests
 
-    This may be due to an outdated version of node. Try the following:
-    1. Remove the currently-installed version of the CLI: `npm remove -g mint`
-    2. Upgrade to Node v19 or higher.
-    3. Reinstall the CLI: `npm i -g mint`
-  </Accordion>
+```bash
+pytest
+```
 
-  <Accordion title="Issue: Encountering an unknown error">
-  
-    Solution: Go to the root of your device and delete the `~/.mintlify` folder. Then run `mint dev` again.
-  </Accordion>
-</AccordionGroup>
+Use `pytest -x` to stop on first failure, and `pytest -v` for verbose output.
 
-Curious about what changed in the latest CLI version? Check out the [CLI changelog](https://www.npmjs.com/package/mintlify?activeTab=versions).
+## IDE setup (VS Code)
+
+For correct Pylance/Pyright resolution, the repository includes `pyrightconfig.json` and `.vscode/settings.json` pointing to the `venv/` interpreter. After creating the venv, reload the VS Code window to pick up the new interpreter path.
+
+## Project structure
+
+```
+afp-mdadda-api/
+├── app/
+│   ├── api/v1/router.py        # Top-level router — mounts /auth and /account
+│   ├── core/
+│   │   ├── database.py         # AsyncSession factory
+│   │   ├── security.py         # LogTo JWT verification
+│   │   └── exceptions.py       # HTTP exception helpers
+│   ├── features/
+│   │   ├── auth/               # /auth routes — verify-token, me, logout, health
+│   │   └── users/              # /account routes — all account features
+│   │       ├── models.py       # SQLModel ORM models
+│   │       ├── schemas.py      # Pydantic request/response schemas
+│   │       ├── repository.py   # DB queries (no business logic)
+│   │       ├── router.py       # HTTP handlers
+│   │       ├── service.py      # Re-export shim — imports from services/
+│   │       └── services/
+│   │           ├── account_service.py
+│   │           ├── device_service.py
+│   │           ├── otp_service.py
+│   │           ├── password_service.py
+│   │           └── waitlist_service.py
+│   ├── shared/
+│   │   └── enums.py            # Shared enums (UserRole, OtpPurpose, …)
+│   ├── config.py               # Pydantic settings
+│   └── main.py                 # FastAPI app factory
+├── alembic/
+│   └── versions/               # Sequential migrations
+├── requirements.txt
+└── pyrightconfig.json
+```
+
+## Adding a new migration
+
+```bash
+alembic revision -m "describe_your_change"
+# Edit the generated file in alembic/versions/
+alembic upgrade head
+```
+
+Always provide both `upgrade()` and `downgrade()` implementations.

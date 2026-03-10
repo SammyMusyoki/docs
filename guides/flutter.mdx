@@ -1,0 +1,882 @@
+---
+title: "Flutter Integration"
+description: "Complete guide to integrating the AFP API in a Flutter mobile application using LogTo."
+---
+
+## Overview
+
+This guide covers everything you need to integrate the AFP API into a Flutter mobile app. By the end, you will have:
+
+- LogTo authentication with PKCE on both Android and iOS
+- A Dio-based AFP API client with automatic token injection and 401 handling
+- Device fingerprinting using `device_info_plus`
+- A complete onboarding flow (register + login sync with device registration)
+- OTP phone verification
+- Riverpod-based auth state management
+
+<Note>
+The AFP API never issues tokens. All authentication is handled by LogTo. The AFP API validates your LogTo JWT on every request.
+</Note>
+
+---
+
+## Prerequisites
+
+- Flutter 3.10+ and Dart 3.0+
+- A LogTo tenant with a Native application configured (use the Flutter/Dart template)
+- The AFP API resource registered in LogTo (`https://api.mdadda.com/api/v1`)
+- Android `minSdkVersion` 23+ and iOS deployment target 14.0+
+
+---
+
+## Setup
+
+### pubspec.yaml
+
+```yaml pubspec.yaml
+dependencies:
+  flutter:
+    sdk: flutter
+
+  # LogTo authentication
+  logto_client: ^3.0.0
+
+  # HTTP client
+  dio: ^5.4.0
+
+  # Device identification
+  device_info_plus: ^10.0.0
+
+  # Secure token storage
+  flutter_secure_storage: ^9.0.0
+
+  # State management (choose one)
+  flutter_riverpod: ^2.5.0
+
+  # Optional: push notifications
+  firebase_messaging: ^14.0.0
+```
+
+```bash
+flutter pub get
+```
+
+### Platform Configuration
+
+<Tabs>
+  <Tab title="Android">
+    In `android/app/src/main/AndroidManifest.xml`, add the redirect scheme:
+
+    ```xml
+    <activity
+        android:name="com.linusu.flutter_web_auth_2.CallbackActivity"
+        android:exported="true">
+      <intent-filter android:label="flutter_web_auth_2">
+        <action android:name="android.intent.action.VIEW" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <category android:name="android.intent.category.BROWSABLE" />
+        <data android:scheme="io.mdadda.app" />
+      </intent-filter>
+    </activity>
+    ```
+  </Tab>
+  <Tab title="iOS">
+    In `ios/Runner/Info.plist`, add the URL scheme:
+
+    ```xml
+    <key>CFBundleURLTypes</key>
+    <array>
+      <dict>
+        <key>CFBundleURLName</key>
+        <string>LogTo Callback</string>
+        <key>CFBundleURLSchemes</key>
+        <array>
+          <string>io.mdadda.app</string>
+        </array>
+      </dict>
+    </array>
+    ```
+  </Tab>
+</Tabs>
+
+---
+
+## LogTo Client Initialization
+
+```dart lib/core/auth/logto_config.dart
+import 'package:logto_client/logto_client.dart';
+
+class LogtoConfig {
+  static const endpoint = 'https://your-tenant.logto.app';
+  static const appId = 'your-logto-app-id';
+  static const redirectUri = 'io.mdadda.app://callback';
+  static const postLogoutRedirectUri = 'io.mdadda.app://signed-out';
+  static const afpApiResource = 'https://api.mdadda.com/api/v1';
+
+  static LogtoConfig get config => LogtoConfig._(
+        endpoint: endpoint,
+        appId: appId,
+        redirectUri: redirectUri,
+        postLogoutRedirectUri: postLogoutRedirectUri,
+        scopes: ['openid', 'profile', 'email', 'offline_access'],
+        resources: [afpApiResource],
+      );
+}
+```
+
+```dart lib/core/auth/logto_service.dart
+import 'package:logto_client/logto_client.dart';
+import 'logto_config.dart';
+
+class LogtoService {
+  late final LogtoClient _client;
+
+  LogtoService() {
+    _client = LogtoClient(
+      config: LogtoClientConfig(
+        endpoint: LogtoConfig.endpoint,
+        appId: LogtoConfig.appId,
+      ),
+    );
+  }
+
+  LogtoClient get client => _client;
+
+  Future<void> signIn(context) async {
+    await _client.signIn(
+      context,
+      LogtoConfig.redirectUri,
+    );
+  }
+
+  Future<void> signOut(context) async {
+    await _client.signOut(
+      context,
+      LogtoConfig.postLogoutRedirectUri,
+    );
+  }
+
+  Future<String?> getAccessToken() async {
+    return _client.getAccessToken(resource: LogtoConfig.afpApiResource);
+  }
+
+  Future<bool> get isAuthenticated => _client.isAuthenticated;
+}
+```
+
+---
+
+## AFP API Client
+
+```dart lib/core/api/api_client.dart
+import 'package:dio/dio.dart';
+import '../auth/logto_service.dart';
+
+class ApiClient {
+  static const _baseUrl = 'https://api.mdadda.com/api/v1';
+
+  late final Dio _dio;
+  final LogtoService _logtoService;
+
+  ApiClient(this._logtoService) {
+    _dio = Dio(
+      BaseOptions(
+        baseUrl: _baseUrl,
+        connectTimeout: const Duration(seconds: 10),
+        receiveTimeout: const Duration(seconds: 30),
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept': 'application/json',
+        },
+      ),
+    );
+
+    _dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: _onRequest,
+        onError: _onError,
+      ),
+    );
+  }
+
+  Future<void> _onRequest(
+    RequestOptions options,
+    RequestInterceptorHandler handler,
+  ) async {
+    final token = await _logtoService.getAccessToken();
+    if (token != null) {
+      options.headers['Authorization'] = 'Bearer $token';
+    }
+    handler.next(options);
+  }
+
+  Future<void> _onError(
+    DioException error,
+    ErrorInterceptorHandler handler,
+  ) async {
+    if (error.response?.statusCode == 401) {
+      // Attempt silent token refresh via LogTo SDK
+      try {
+        final newToken = await _logtoService.getAccessToken();
+        if (newToken != null) {
+          final opts = error.requestOptions;
+          opts.headers['Authorization'] = 'Bearer $newToken';
+          final response = await _dio.fetch(opts);
+          return handler.resolve(response);
+        }
+      } catch (_) {
+        // Token refresh failed — caller must handle sign-out
+      }
+    }
+    handler.next(error);
+  }
+
+  // Convenience getters
+  Dio get dio => _dio;
+
+  Future<Response<T>> get<T>(String path, {Map<String, dynamic>? queryParams}) =>
+      _dio.get(path, queryParameters: queryParams);
+
+  Future<Response<T>> post<T>(String path, {dynamic data}) =>
+      _dio.post(path, data: data);
+
+  Future<Response<T>> patch<T>(String path, {dynamic data}) =>
+      _dio.patch(path, data: data);
+
+  Future<Response<T>> delete<T>(String path) => _dio.delete(path);
+}
+```
+
+---
+
+## Device Fingerprint Generation
+
+A stable device fingerprint is the primary key for device upsert on `POST /account/login`. Without it, every login creates a new device record.
+
+```dart lib/core/device/device_fingerprint.dart
+import 'dart:io';
+import 'package:device_info_plus/device_info_plus.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'dart:convert';
+import 'dart:math';
+
+class DeviceFingerprintService {
+  static const _storageKey = 'afp_device_fingerprint';
+  static const _deviceNameKey = 'afp_device_name';
+
+  final DeviceInfoPlugin _deviceInfo = DeviceInfoPlugin();
+  final FlutterSecureStorage _storage = const FlutterSecureStorage();
+
+  /// Returns a stable device fingerprint. On iOS, uses identifierForVendor
+  /// persisted in Keychain so it survives app reinstalls. On Android, uses
+  /// the stable androidId.
+  Future<String> getFingerprint() async {
+    // Check Keychain/Keystore first (survives reinstalls on iOS)
+    final stored = await _storage.read(key: _storageKey);
+    if (stored != null) return stored;
+
+    final fingerprint = await _generateFingerprint();
+    await _storage.write(key: _storageKey, value: fingerprint);
+    return fingerprint;
+  }
+
+  Future<String> _generateFingerprint() async {
+    if (Platform.isIOS) {
+      final info = await _deviceInfo.iosInfo;
+      // identifierForVendor is stable within a vendor across reinstalls
+      // when paired with Keychain persistence
+      return info.identifierForVendor ?? _fallbackId();
+    } else if (Platform.isAndroid) {
+      final info = await _deviceInfo.androidInfo;
+      return info.id; // ANDROID_ID — stable per device/user combination
+    }
+    return _fallbackId();
+  }
+
+  String _fallbackId() {
+    // Generate a random ID if hardware ID is unavailable
+    final random = Random.secure();
+    final bytes = List<int>.generate(16, (_) => random.nextInt(256));
+    return base64Url.encode(bytes);
+  }
+
+  Future<String> getDeviceName() async {
+    final stored = await _storage.read(key: _deviceNameKey);
+    if (stored != null) return stored;
+
+    String name;
+    if (Platform.isIOS) {
+      final info = await _deviceInfo.iosInfo;
+      name = info.name; // e.g. "Ada's iPhone"
+    } else if (Platform.isAndroid) {
+      final info = await _deviceInfo.androidInfo;
+      name = '${info.brand} ${info.model}'; // e.g. "Google Pixel 7"
+    } else {
+      name = 'Flutter Device';
+    }
+
+    await _storage.write(key: _deviceNameKey, value: name);
+    return name;
+  }
+
+  String getPlatform() {
+    if (Platform.isIOS) return 'ios';
+    if (Platform.isAndroid) return 'android';
+    return 'web';
+  }
+}
+```
+
+---
+
+## Auth State Management (Riverpod)
+
+```dart lib/core/auth/auth_provider.dart
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import '../api/api_client.dart';
+import '../device/device_fingerprint.dart';
+import 'logto_service.dart';
+
+// ─── Models ──────────────────────────────────────────────────────────────────
+
+class AfpUser {
+  final String id;
+  final String email;
+  final String firstName;
+  final String lastName;
+  final String role;
+  final String? phoneNumber;
+  final bool isActive;
+  final bool isEmailVerified;
+  final bool isPhoneVerified;
+  final String? lastLogin;
+  final String dateJoined;
+
+  const AfpUser({
+    required this.id,
+    required this.email,
+    required this.firstName,
+    required this.lastName,
+    required this.role,
+    this.phoneNumber,
+    required this.isActive,
+    required this.isEmailVerified,
+    required this.isPhoneVerified,
+    this.lastLogin,
+    required this.dateJoined,
+  });
+
+  factory AfpUser.fromJson(Map<String, dynamic> json) => AfpUser(
+        id: json['id'],
+        email: json['email'],
+        firstName: json['first_name'],
+        lastName: json['last_name'],
+        role: json['role'],
+        phoneNumber: json['phone_number'],
+        isActive: json['is_active'],
+        isEmailVerified: json['is_email_verified'],
+        isPhoneVerified: json['is_phone_verified'],
+        lastLogin: json['last_login'],
+        dateJoined: json['date_joined'],
+      );
+}
+
+// ─── State ───────────────────────────────────────────────────────────────────
+
+enum AuthStatus { unknown, unauthenticated, registering, authenticated }
+
+class AuthState {
+  final AuthStatus status;
+  final AfpUser? user;
+  final String? error;
+
+  const AuthState({
+    required this.status,
+    this.user,
+    this.error,
+  });
+
+  const AuthState.unknown() : this(status: AuthStatus.unknown);
+  const AuthState.unauthenticated() : this(status: AuthStatus.unauthenticated);
+
+  AuthState copyWith({AuthStatus? status, AfpUser? user, String? error}) =>
+      AuthState(
+        status: status ?? this.status,
+        user: user ?? this.user,
+        error: error ?? this.error,
+      );
+}
+
+// ─── Notifier ────────────────────────────────────────────────────────────────
+
+class AuthNotifier extends StateNotifier<AuthState> {
+  final LogtoService _logtoService;
+  final ApiClient _apiClient;
+  final DeviceFingerprintService _fingerprintService;
+  final FlutterSecureStorage _storage;
+
+  AuthNotifier(
+    this._logtoService,
+    this._apiClient,
+    this._fingerprintService,
+    this._storage,
+  ) : super(const AuthState.unknown());
+
+  Future<void> checkAuth() async {
+    final isAuth = await _logtoService.isAuthenticated;
+    if (!isAuth) {
+      state = const AuthState.unauthenticated();
+      return;
+    }
+    await _loadCurrentUser();
+  }
+
+  Future<void> _loadCurrentUser() async {
+    try {
+      final response = await _apiClient.get('/account/me');
+      final user = AfpUser.fromJson(response.data);
+      state = AuthState(status: AuthStatus.authenticated, user: user);
+    } catch (e) {
+      state = const AuthState.unauthenticated();
+    }
+  }
+
+  Future<void> signIn(context) async {
+    await _logtoService.signIn(context);
+    await checkAuth();
+  }
+
+  Future<void> signOut(context) async {
+    final deviceId = await _storage.read(key: 'afp_device_id');
+    try {
+      await _apiClient.post('/account/logout', data: {'device_id': deviceId});
+    } catch (_) {
+      // Best-effort — still sign out even if AFP call fails
+    }
+    await _storage.deleteAll();
+    await _logtoService.signOut(context);
+    state = const AuthState.unauthenticated();
+  }
+}
+
+// ─── Providers ────────────────────────────────────────────────────────────────
+
+final logtoServiceProvider = Provider((ref) => LogtoService());
+
+final apiClientProvider = Provider((ref) {
+  final logto = ref.watch(logtoServiceProvider);
+  return ApiClient(logto);
+});
+
+final fingerprintProvider = Provider((ref) => DeviceFingerprintService());
+
+final authProvider = StateNotifierProvider<AuthNotifier, AuthState>((ref) {
+  return AuthNotifier(
+    ref.watch(logtoServiceProvider),
+    ref.watch(apiClientProvider),
+    ref.watch(fingerprintProvider),
+    const FlutterSecureStorage(),
+  );
+});
+```
+
+---
+
+## Core Service Functions
+
+```dart lib/features/account/account_service.dart
+import 'package:dio/dio.dart';
+import '../../core/api/api_client.dart';
+import '../../core/device/device_fingerprint.dart';
+import '../../core/auth/auth_provider.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+
+class AccountService {
+  final ApiClient _apiClient;
+  final DeviceFingerprintService _fingerprintService;
+  final FlutterSecureStorage _storage;
+
+  AccountService(this._apiClient, this._fingerprintService, this._storage);
+
+  /// POST /account/register
+  /// Idempotent — safe to call on every app launch.
+  Future<AfpUser> registerUser({required String role}) async {
+    final response = await _apiClient.post(
+      '/account/register',
+      data: {'role': role},
+    );
+    return AfpUser.fromJson(response.data);
+  }
+
+  /// POST /account/login
+  /// Call immediately after every LogTo sign-in to sync last_login
+  /// and register the device.
+  Future<Map<String, dynamic>> syncLogin({String? appVersion}) async {
+    final fingerprint = await _fingerprintService.getFingerprint();
+    final deviceName = await _fingerprintService.getDeviceName();
+    final platform = _fingerprintService.getPlatform();
+
+    // Optionally retrieve push token from Firebase Messaging
+    // final pushToken = await FirebaseMessaging.instance.getToken();
+
+    final response = await _apiClient.post(
+      '/account/login',
+      data: {
+        'platform': platform,
+        'device_name': deviceName,
+        'device_fingerprint': fingerprint,
+        // 'push_token': pushToken,
+        if (appVersion != null) 'app_version': appVersion,
+      },
+    );
+
+    final deviceId = response.data['device']?['id'] as String?;
+    if (deviceId != null) {
+      await _storage.write(key: 'afp_device_id', value: deviceId);
+    }
+
+    return response.data;
+  }
+
+  /// GET /account/me
+  Future<AfpUser> getCurrentUser() async {
+    final response = await _apiClient.get('/account/me');
+    return AfpUser.fromJson(response.data);
+  }
+
+  /// PATCH /account/me
+  Future<AfpUser> updateProfile({
+    String? firstName,
+    String? lastName,
+    String? phoneNumber,
+  }) async {
+    final response = await _apiClient.patch(
+      '/account/me',
+      data: {
+        if (firstName != null) 'first_name': firstName,
+        if (lastName != null) 'last_name': lastName,
+        if (phoneNumber != null) 'phone_number': phoneNumber,
+      },
+    );
+    return AfpUser.fromJson(response.data);
+  }
+}
+```
+
+---
+
+## OTP Flow
+
+```dart lib/features/otp/otp_service.dart
+import '../../core/api/api_client.dart';
+
+class OtpService {
+  final ApiClient _apiClient;
+
+  OtpService(this._apiClient);
+
+  /// Send OTP to phone number for verification.
+  Future<void> sendPhoneOtp(String phoneNumber) async {
+    await _apiClient.post(
+      '/account/otp/send',
+      data: {
+        'phone_number': phoneNumber,
+        'otp_type': 'phone_verification',
+      },
+    );
+  }
+
+  /// Verify the OTP code.
+  /// Throws DioException with status 400 on invalid/expired code.
+  Future<void> verifyPhoneOtp(String phoneNumber, String code) async {
+    await _apiClient.post(
+      '/account/otp/verify',
+      data: {
+        'phone_number': phoneNumber,
+        'code': code,
+        'otp_type': 'phone_verification',
+      },
+    );
+  }
+}
+```
+
+### OTP Widget
+
+```dart lib/features/otp/otp_screen.dart
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:dio/dio.dart';
+import 'otp_service.dart';
+
+class OtpScreen extends ConsumerStatefulWidget {
+  const OtpScreen({super.key});
+
+  @override
+  ConsumerState<OtpScreen> createState() => _OtpScreenState();
+}
+
+class _OtpScreenState extends ConsumerState<OtpScreen> {
+  final _phoneController = TextEditingController();
+  final _codeController = TextEditingController();
+  bool _codeSent = false;
+  bool _isLoading = false;
+  String? _errorMessage;
+
+  Future<void> _sendOtp() async {
+    setState(() { _isLoading = true; _errorMessage = null; });
+    try {
+      final otpService = ref.read(otpServiceProvider);
+      await otpService.sendPhoneOtp(_phoneController.text.trim());
+      setState(() { _codeSent = true; });
+    } on DioException catch (e) {
+      setState(() {
+        _errorMessage = e.response?.data['detail'] ?? 'Failed to send code.';
+      });
+    } finally {
+      setState(() { _isLoading = false; });
+    }
+  }
+
+  Future<void> _verifyOtp() async {
+    setState(() { _isLoading = true; _errorMessage = null; });
+    try {
+      final otpService = ref.read(otpServiceProvider);
+      await otpService.verifyPhoneOtp(
+        _phoneController.text.trim(),
+        _codeController.text.trim(),
+      );
+      if (mounted) Navigator.of(context).pop(true);
+    } on DioException catch (e) {
+      final status = e.response?.statusCode;
+      setState(() {
+        _errorMessage = status == 400
+            ? 'Invalid or expired code. Please try again.'
+            : 'Verification failed. Please try again.';
+      });
+    } finally {
+      setState(() { _isLoading = false; });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Verify Phone')),
+      body: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            TextField(
+              controller: _phoneController,
+              keyboardType: TextInputType.phone,
+              decoration: const InputDecoration(
+                labelText: 'Phone Number',
+                hintText: '+1234567890',
+              ),
+              enabled: !_codeSent,
+            ),
+            const SizedBox(height: 16),
+            if (_codeSent) ...[
+              TextField(
+                controller: _codeController,
+                keyboardType: TextInputType.number,
+                maxLength: 6,
+                decoration: const InputDecoration(labelText: '6-digit code'),
+              ),
+              const SizedBox(height: 8),
+              TextButton(
+                onPressed: _isLoading ? null : () {
+                  setState(() { _codeSent = false; _codeController.clear(); });
+                },
+                child: const Text('Resend code'),
+              ),
+            ],
+            const SizedBox(height: 24),
+            ElevatedButton(
+              onPressed: _isLoading
+                  ? null
+                  : (_codeSent ? _verifyOtp : _sendOtp),
+              child: _isLoading
+                  ? const CircularProgressIndicator.adaptive()
+                  : Text(_codeSent ? 'Verify' : 'Send Code'),
+            ),
+            if (_errorMessage != null) ...[
+              const SizedBox(height: 12),
+              Text(
+                _errorMessage!,
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+                textAlign: TextAlign.center,
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+```
+
+---
+
+## Error Handling
+
+```dart lib/core/api/error_handler.dart
+import 'package:dio/dio.dart';
+
+class AfpApiException implements Exception {
+  final int statusCode;
+  final String message;
+  final String? detail;
+
+  AfpApiException({
+    required this.statusCode,
+    required this.message,
+    this.detail,
+  });
+
+  @override
+  String toString() => 'AfpApiException($statusCode): $message';
+}
+
+AfpApiException mapDioError(DioException error) {
+  final status = error.response?.statusCode ?? 0;
+  final detail = error.response?.data is Map
+      ? error.response?.data['detail'] as String?
+      : null;
+
+  return switch (status) {
+    401 => AfpApiException(
+        statusCode: 401,
+        message: 'Session expired. Please sign in again.',
+        detail: detail,
+      ),
+    403 => AfpApiException(
+        statusCode: 403,
+        message: 'You do not have permission to perform this action.',
+        detail: detail,
+      ),
+    404 => AfpApiException(
+        statusCode: 404,
+        message: 'Resource not found.',
+        detail: detail,
+      ),
+    400 => AfpApiException(
+        statusCode: 400,
+        message: detail ?? 'Invalid request.',
+        detail: detail,
+      ),
+    422 => AfpApiException(
+        statusCode: 422,
+        message: 'Validation error. Please check your input.',
+        detail: detail,
+      ),
+    _ => AfpApiException(
+        statusCode: status,
+        message: 'Something went wrong. Please try again.',
+        detail: detail,
+      ),
+  };
+}
+```
+
+---
+
+## Complete Login Flow
+
+A full example showing the entire flow from LogTo sign-in through AFP registration to home screen:
+
+```dart lib/features/auth/login_screen.dart
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../core/auth/auth_provider.dart';
+import '../account/account_service.dart';
+
+class LoginScreen extends ConsumerStatefulWidget {
+  const LoginScreen({super.key});
+
+  @override
+  ConsumerState<LoginScreen> createState() => _LoginScreenState();
+}
+
+class _LoginScreenState extends ConsumerState<LoginScreen> {
+  bool _isLoading = false;
+
+  Future<void> _handleSignIn(String role) async {
+    setState(() { _isLoading = true; });
+
+    try {
+      // Step 1: Authenticate with LogTo (opens browser for PKCE flow)
+      await ref.read(authProvider.notifier).signIn(context);
+
+      // Step 2: Register AFP user (idempotent)
+      final accountService = ref.read(accountServiceProvider);
+      await accountService.registerUser(role: role);
+
+      // Step 3: Sync login + register device
+      await accountService.syncLogin(appVersion: '1.0.0');
+
+      // Step 4: Navigate to home
+      if (mounted) {
+        Navigator.of(context).pushReplacementNamed('/home');
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Sign in failed: ${e.toString()}')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() { _isLoading = false; });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                'Welcome to Mdadda',
+                style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold),
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 48),
+              const Text(
+                'I am...',
+                style: TextStyle(fontSize: 16, color: Colors.grey),
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 16),
+              ElevatedButton(
+                onPressed: _isLoading ? null : () => _handleSignIn('house_holder'),
+                child: const Text('Looking for home services'),
+              ),
+              const SizedBox(height: 12),
+              OutlinedButton(
+                onPressed: _isLoading ? null : () => _handleSignIn('house_helper'),
+                child: const Text('Offering home services'),
+              ),
+              if (_isLoading) ...[
+                const SizedBox(height: 24),
+                const Center(child: CircularProgressIndicator()),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+```
+
+<Tip>
+On app launch, call `ref.read(authProvider.notifier).checkAuth()` in your root widget's `initState`. If the user is already authenticated (valid refresh token), `getCurrentUser()` will be called silently and the user lands directly on their dashboard without seeing the login screen.
+</Tip>

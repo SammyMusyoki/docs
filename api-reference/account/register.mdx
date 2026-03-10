@@ -1,0 +1,249 @@
+---
+title: "Register"
+description: "Create or return an existing user record linked to the authenticated LogTo identity."
+openapi: "POST /api/v1/account/register"
+---
+
+## Overview
+
+This endpoint maps the authenticated LogTo identity to a row in `account.users`. Call it once after a user signs up in LogTo — before any other `/account/*` endpoint will work.
+
+The operation is **idempotent**: if a user with the same `logto_uid` (the JWT `sub` claim) already exists, the existing record is returned unchanged. No duplicate users are created, no duplicate events are logged.
+
+---
+
+## Service Logic
+
+The service function `get_or_create_user_from_logto` runs the following:
+
+<Steps>
+  <Step title="Read sub from JWT">
+    Extracts the `sub` claim from the validated JWT claims. Raises `ValueError` if `sub` is missing — this should never happen with a valid LogTo token.
+  </Step>
+  <Step title="Query for existing user">
+    `SELECT * FROM account.users WHERE logto_uid = sub`
+
+    If a row is found, it is returned immediately. No writes. No events. The response is identical to `GET /account/me`.
+  </Step>
+  <Step title="Create new user (if not found)">
+    Builds the `User` row from JWT claims:
+
+    | Field | Source | Fallback |
+    |-------|--------|----------|
+    | `logto_uid` | `sub` claim | — (required) |
+    | `email` | `email` claim | `{sub}@logto.placeholder` |
+    | `first_name` | `given_name` claim or `name` claim | `"User"` |
+    | `last_name` | `family_name` claim | `"Account"` |
+    | `role` | Request body | — (required) |
+    | `social_provider` | Hardcoded | `"logto"` |
+    | `social_id` | `sub` claim | — |
+
+    The user is saved to the database.
+  </Step>
+  <Step title="Log registered event">
+    Creates `AccountEvent(type=registered, data={role, logto_uid})` tied to the new user.
+  </Step>
+  <Step title="Agent waitlist (if role=agent)">
+    If `role == "agent"`:
+    - Creates `AgentWaitlist(user_id=new_user.id, status="pending")`
+    - Logs `AccountEvent(type=agent_waitlist_submitted)`
+
+    This happens automatically — agents do not need to submit a separate waitlist request at registration. They can later update their application details via `POST /account/waitlist`.
+  </Step>
+</Steps>
+
+---
+
+## Request Body
+
+<ParamField body="role" type="string" required>
+  The user's role on the platform. One of: `house_helper`, `house_holder`, `agent`.
+
+  This is **permanent** — it cannot be changed after registration. If the wrong role is needed, the account must be deleted and re-registered with a new LogTo identity.
+</ParamField>
+
+<Note>
+The `admin` role cannot be self-assigned. Admin accounts are provisioned directly. Sending `role: "admin"` returns a `422` validation error.
+</Note>
+
+---
+
+## Response Fields
+
+The full `UserResponse` object:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `id` | `UUID` | Internal database identifier |
+| `logto_uid` | `string` | The JWT `sub` value — your primary external key |
+| `email` | `string` | Email from JWT claims (or placeholder if none) |
+| `username` | `string \| null` | Optional display name — not set by this endpoint |
+| `first_name` | `string` | From `given_name` or `name` claim |
+| `last_name` | `string` | From `family_name` claim |
+| `dob` | `string \| null` | Date of birth, `YYYY-MM-DD` |
+| `nationality` | `string \| null` | Nationality string |
+| `role` | `string` | The role you registered with |
+| `is_active` | `boolean` | Always `true` at registration |
+| `is_email_verified` | `boolean` | `false` at registration — synced via `POST /account/email/verify` |
+| `is_phone_verified` | `boolean` | `false` at registration — set via OTP flow |
+| `is_identity_verified` | `boolean` | `false` — reserved for future identity verification |
+| `phone_number` | `string \| null` | Set via OTP flow |
+| `profile_photo_public_id` | `string \| null` | Cloudinary public ID (future feature) |
+| `date_joined` | `datetime` | UTC timestamp of when the row was created |
+| `last_login` | `datetime \| null` | Updated by `POST /account/login` |
+| `updated_at` | `datetime` | Last profile change timestamp |
+
+---
+
+## Examples
+
+<CodeGroup>
+```bash curl
+# Register as house_holder
+curl -X POST https://api.mdadda.com/api/v1/account/register \
+  -H "Authorization: Bearer YOUR_JWT" \
+  -H "Content-Type: application/json" \
+  -d '{"role": "house_holder"}'
+
+# Register as agent (waitlist entry auto-created)
+curl -X POST https://api.mdadda.com/api/v1/account/register \
+  -H "Authorization: Bearer YOUR_JWT" \
+  -H "Content-Type: application/json" \
+  -d '{"role": "agent"}'
+```
+
+```javascript JavaScript
+const response = await fetch(
+  "https://api.mdadda.com/api/v1/account/register",
+  {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ role: "house_holder" }),
+  }
+);
+
+const user = await response.json();
+console.log("User ID:", user.id);
+console.log("Role:", user.role);
+console.log("Is new user:", response.status === 201);
+console.log("Is existing user:", response.status === 200);
+```
+
+```python Python
+import httpx
+
+response = httpx.post(
+    "https://api.mdadda.com/api/v1/account/register",
+    headers={
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json",
+    },
+    json={"role": "house_holder"},
+)
+response.raise_for_status()
+user = response.json()
+
+print(f"User ID: {user['id']}")
+print(f"Role: {user['role']}")
+print(f"Date joined: {user['date_joined']}")
+```
+</CodeGroup>
+
+### Response — New User (201 Created)
+
+```json
+{
+  "id": "018f2e1a-2b3c-7d4e-8f9a-0b1c2d3e4f5a",
+  "logto_uid": "usr_abc123xyz",
+  "email": "ada@example.com",
+  "username": null,
+  "first_name": "Ada",
+  "last_name": "Lovelace",
+  "dob": null,
+  "nationality": null,
+  "role": "house_holder",
+  "is_active": true,
+  "is_email_verified": false,
+  "is_phone_verified": false,
+  "is_identity_verified": false,
+  "phone_number": null,
+  "profile_photo_public_id": null,
+  "date_joined": "2024-06-01T10:30:00Z",
+  "last_login": null,
+  "updated_at": "2024-06-01T10:30:00Z"
+}
+```
+
+### Response — Existing User (200 OK)
+
+Same structure as above. The only difference is the HTTP status code — `200` instead of `201`.
+
+---
+
+## Idempotency
+
+Call `POST /account/register` on every app launch. If the user already has a DB record, the response is the same as `GET /account/me` — no side effects. This removes the need to track "has this user been registered?" on the client.
+
+```javascript
+// Safe to call on every app start
+async function ensureUserRegistered(token, role) {
+  const response = await fetch(
+    "https://api.mdadda.com/api/v1/account/register",
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ role }),
+    }
+  );
+
+  return response.json(); // Always returns the user
+}
+```
+
+---
+
+## Agent Registration Flow
+
+When `role=agent`, registration automatically creates a waitlist entry. Here is the full agent onboarding sequence:
+
+<Steps>
+  <Step title="Register with role=agent">
+    Call `POST /account/register` with `{"role": "agent"}`. A `AgentWaitlist` row with `status=pending` is created automatically.
+  </Step>
+  <Step title="Submit agency details">
+    Call `POST /account/waitlist` with agency information (agency name, years in business, helper count, coverage areas). This updates the existing pending entry — it does not create a new one.
+  </Step>
+  <Step title="Admin reviews">
+    An admin calls `GET /account/waitlist` to see all pending entries, then `PATCH /account/waitlist/{id}` to approve or reject. Approval logs an `agent_activated` event.
+  </Step>
+  <Step title="Agent is active">
+    After approval, the agent can begin using platform features reserved for agents.
+  </Step>
+</Steps>
+
+---
+
+## Audit Events
+
+| Event | When logged |
+|-------|------------|
+| `registered` | Always — once per new user creation |
+| `agent_waitlist_submitted` | Only when `role=agent`, at the same time as `registered` |
+
+Neither event is logged on repeat calls (existing user path).
+
+---
+
+## Errors
+
+| HTTP | `detail` | Cause |
+|------|----------|-------|
+| `401` | `Missing or invalid authorization header` | No Bearer token |
+| `401` | `Token validation failed: ...` | Invalid or expired token |
+| `422` | Validation error on `role` | Invalid role value (e.g. `"admin"` not permitted) |

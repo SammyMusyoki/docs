@@ -1,0 +1,246 @@
+---
+title: "Approve / Reject Waitlist"
+description: "Approve or reject an agent's waitlist application. Admin only. Logs agent_activated or agent_rejected audit event."
+openapi: "PATCH /api/v1/account/waitlist/{waitlist_id}"
+---
+
+## Overview
+
+Updates a waitlist entry's status to `approved` or `rejected`. Records the reviewing admin's ID, the decision timestamp, and optional notes. Logs a permanent audit event attributing the decision to the admin who made it.
+
+**Access control:** requires `role=admin`. Any other role returns `403 Forbidden`.
+
+---
+
+## Service Logic
+
+The endpoint dispatches to different service functions based on the `status` value:
+
+### Approve (`status=approved`)
+
+<Steps>
+  <Step title="Load entry">
+    `SELECT * FROM account.agent_waitlist WHERE id = waitlist_id`
+
+    If not found: raises `NotFoundError("Waitlist entry not found")` → `404`.
+  </Step>
+  <Step title="Update entry">
+    ```python
+    entry.status = "approved"
+    entry.reviewed_by_user_id = admin_user.id
+    entry.reviewed_at = datetime.utcnow()
+    entry.admin_notes = body.admin_notes  # if provided
+    # save
+    ```
+  </Step>
+  <Step title="Log agent_activated event">
+    ```python
+    AccountEvent(
+        type="agent_activated",
+        user_id=entry.user_id,       # the agent
+        actor_user_id=admin_user.id, # the admin who approved
+    )
+    ```
+  </Step>
+</Steps>
+
+### Reject (`status=rejected`)
+
+<Steps>
+  <Step title="Load entry">
+    Same as approve. Returns `404` if not found.
+  </Step>
+  <Step title="Update entry">
+    ```python
+    entry.status = "rejected"
+    entry.reviewed_by_user_id = admin_user.id
+    entry.reviewed_at = datetime.utcnow()
+    entry.admin_notes = body.admin_notes  # if provided
+    # save
+    ```
+  </Step>
+  <Step title="Log agent_rejected event">
+    ```python
+    AccountEvent(
+        type="agent_rejected",
+        user_id=entry.user_id,       # the agent
+        actor_user_id=admin_user.id, # the admin who rejected
+        data={"admin_notes": body.admin_notes},
+    )
+    ```
+    `admin_notes` is included in the `agent_rejected` event data for traceability. This is for internal audit purposes only.
+  </Step>
+</Steps>
+
+---
+
+## Path Parameter
+
+<ParamField path="waitlist_id" type="UUID" required>
+  The ID of the waitlist entry to review. Obtain from `GET /account/waitlist`.
+</ParamField>
+
+---
+
+## Request Body
+
+<ParamField body="status" type="string" required>
+  The review decision. Must be `"approved"` or `"rejected"`. Sending `"pending"` returns `400 {"detail": "status must be 'approved' or 'rejected'"}`.
+</ParamField>
+
+<ParamField body="admin_notes" type="string" optional>
+  Internal notes about the decision. Stored on the entry and included in the `agent_rejected` event data. Not currently surfaced to agents via any API response, but stored for team visibility.
+</ParamField>
+
+---
+
+## Examples
+
+<Tabs>
+  <Tab title="Approve">
+    ```bash
+    curl -X PATCH \
+      https://api.mdadda.com/api/v1/account/waitlist/040c5d6e-7f8a-9b0c-1d2e-3f4a5b6c7d8e \
+      -H "Authorization: Bearer ADMIN_JWT" \
+      -H "Content-Type: application/json" \
+      -d '{"status": "approved", "admin_notes": "Verified references. Strong track record in Nairobi."}'
+    ```
+
+    ```javascript
+    const response = await fetch(
+      `https://api.mdadda.com/api/v1/account/waitlist/${entryId}`,
+      {
+        method: "PATCH",
+        headers: {
+          Authorization: `Bearer ${adminToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          status: "approved",
+          admin_notes: "Verified references. Strong track record in Nairobi.",
+        }),
+      }
+    );
+    const entry = await response.json();
+    console.log("Status:", entry.status); // "approved"
+    console.log("Reviewed at:", entry.reviewed_at);
+    ```
+
+    ```python
+    import httpx
+
+    response = httpx.patch(
+        f"https://api.mdadda.com/api/v1/account/waitlist/{entry_id}",
+        headers={
+            "Authorization": f"Bearer {admin_token}",
+            "Content-Type": "application/json",
+        },
+        json={
+            "status": "approved",
+            "admin_notes": "Verified references. Strong track record in Nairobi.",
+        },
+    )
+    response.raise_for_status()
+    entry = response.json()
+    print(f"Status: {entry['status']}")  # approved
+    ```
+  </Tab>
+  <Tab title="Reject">
+    ```bash
+    curl -X PATCH \
+      https://api.mdadda.com/api/v1/account/waitlist/040c5d6e-7f8a-9b0c-1d2e-3f4a5b6c7d8e \
+      -H "Authorization: Bearer ADMIN_JWT" \
+      -H "Content-Type: application/json" \
+      -d '{"status": "rejected", "admin_notes": "Incomplete application. No verifiable references provided."}'
+    ```
+
+    ```javascript
+    await fetch(`/api/v1/account/waitlist/${entryId}`, {
+      method: "PATCH",
+      headers: {
+        Authorization: `Bearer ${adminToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        status: "rejected",
+        admin_notes: "Incomplete application. No verifiable references.",
+      }),
+    });
+    ```
+  </Tab>
+</Tabs>
+
+### Success Response (200 OK)
+
+```json
+{
+  "id": "040c5d6e-7f8a-9b0c-1d2e-3f4a5b6c7d8e",
+  "user_id": "018f2e1a-2b3c-7d4e-8f9a-0b1c2d3e4f5a",
+  "agency_name": "Nairobi Domestic Staffing Ltd",
+  "years_in_business": 7,
+  "approximate_helper_count": 150,
+  "coverage_areas": [
+    {"city": "Nairobi", "region": "Nairobi County"}
+  ],
+  "referral_source": "Google Search",
+  "status": "approved",
+  "appointment_booked_at": null,
+  "appointment_url": null,
+  "admin_notes": "Verified references. Strong track record in Nairobi.",
+  "submitted_at": "2024-06-01T10:30:00Z",
+  "updated_at": "2024-06-01T14:00:00Z",
+  "reviewed_at": "2024-06-01T14:00:00Z"
+}
+```
+
+---
+
+## Audit Events
+
+This endpoint writes the most attribution-rich audit events in the system:
+
+| Decision | Event type | `user_id` | `actor_user_id` | `data` |
+|----------|-----------|-----------|----------------|--------|
+| Approved | `agent_activated` | Agent's user ID | Admin's user ID | — |
+| Rejected | `agent_rejected` | Agent's user ID | Admin's user ID | `{admin_notes: "..."}` |
+
+Both fields (`user_id` and `actor_user_id`) are set, creating a complete paper trail: who was affected and who made the decision.
+
+---
+
+## Status Immutability
+
+Once a decision is made, there is no API endpoint to reverse it. Status transitions are one-way:
+
+```
+pending → approved  (no going back via API)
+pending → rejected  (no going back via API)
+```
+
+To change a decision (e.g., approve a previously rejected agent), update the database directly:
+
+```sql
+UPDATE account.agent_waitlist
+SET status = 'approved',
+    reviewed_by_user_id = '<admin_user_id>',
+    reviewed_at = NOW(),
+    admin_notes = 'Reconsidered after follow-up call.',
+    updated_at = NOW()
+WHERE id = '<waitlist_id>';
+```
+
+<Warning>
+There is no undo button. Confirm the decision before calling this endpoint. For borderline cases, use `admin_notes` to document the reasoning — it is stored permanently and included in the `agent_rejected` audit event.
+</Warning>
+
+---
+
+## Errors
+
+| HTTP | `detail` | Cause |
+|------|----------|-------|
+| `403` | `Forbidden` | Caller's role is not `admin` |
+| `404` | `Waitlist entry not found` | No entry with that UUID |
+| `400` | `status must be 'approved' or 'rejected'` | Body has `status: "pending"` or any other invalid value |
+| `401` | Auth errors | Invalid/expired JWT or inactive account |
+| `422` | Validation errors | `status` field missing entirely |

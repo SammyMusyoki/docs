@@ -1,0 +1,280 @@
+---
+title: "Send OTP"
+description: "Generate and send a one-time password via email or SMS for phone verification, 2FA, or password reset."
+openapi: "POST /api/v1/account/otp/send"
+---
+
+## Overview
+
+Generates a cryptographically random 6-digit code, hashes it with SHA-256, stores the hash in `account.otp_verifications`, and delivers the raw code to the user via their chosen channel. The raw code is **never stored** — only `SHA-256(code)` is persisted.
+
+If an active, unconsumed OTP already exists for this user and purpose, the endpoint updates it (resend) rather than creating a new record.
+
+---
+
+## Service Logic
+
+<Steps>
+  <Step title="Resolve effective channel">
+    - If `channel=email` but the user has no email on their record → falls back to `sms` if `phone_number` is provided in the request body; raises `ValueError` if not
+    - If `channel=sms` but no `phone_number` in the body → raises `ValueError` ("A phone number is required to send an SMS OTP.")
+  </Step>
+  <Step title="Check for existing active OTP">
+    Queries: `SELECT * FROM account.otp_verifications WHERE user_id=? AND purpose=? AND is_consumed=false AND expires_at > now() ORDER BY created_at DESC LIMIT 1`
+
+    **If an active OTP exists:**
+    - `resend_count >= 3` → raises "Maximum resend limit reached."
+    - `(now - last_resent_at OR created_at) < 60s` → raises "Resend cooldown active. Please wait 60 seconds."
+    - Otherwise: generates new code, new expiry, updates the record (`otp_hash`, `expires_at`, `resend_count+1`, `last_resent_at=now`)
+
+    **If no active OTP exists:** proceeds to create a new record.
+  </Step>
+  <Step title="Generate the OTP code">
+    ```python
+    import secrets
+    code = "".join(secrets.choice("0123456789") for _ in range(6))
+    ```
+    `secrets.choice` uses a cryptographically secure random number generator (OS-level entropy). The code is 6 decimal digits: `000000` to `999999`.
+  </Step>
+  <Step title="Hash the code">
+    ```python
+    import hashlib
+    otp_hash = hashlib.sha256(code.encode()).hexdigest()
+    ```
+    Only `otp_hash` is stored. The raw `code` is only in memory and in the delivery channel (email/SMS). Even with database access, the code cannot be recovered.
+  </Step>
+  <Step title="Create OTPVerification record">
+    ```python
+    OTPVerification(
+        user_id=user.id,
+        purpose=purpose,
+        channel=effective_channel,
+        email=user.email if effective_channel == "email" else None,
+        phone_number=phone_number,  # stored regardless of channel for phone_verification
+        otp_hash=otp_hash,
+        expires_at=datetime.utcnow() + timedelta(minutes=10),
+    )
+    ```
+
+    Note: `phone_number` is always stored when provided, even when `channel=email`. This allows `verify_otp` to set `user.phone_number` after a successful email-channel phone verification.
+  </Step>
+  <Step title="Deliver the code">
+    The raw code is sent via the resolved channel (email or SMS). The delivery mechanism is external to the API service.
+  </Step>
+</Steps>
+
+---
+
+## Request Body
+
+<ParamField body="purpose" type="string" default="phone_verification">
+  The reason for the OTP. One of:
+  - `phone_verification` — verify a phone number
+  - `login_2fa` — second factor during login
+  - `password_reset` — initiate a password reset (prefer `POST /account/password/reset-request` for the unauthenticated flow)
+</ParamField>
+
+<ParamField body="channel" type="string" default="email">
+  Delivery channel. One of: `email`, `sms`.
+
+  Defaults to `email`. If `email` is selected but the user has no email, automatically falls back to `sms` when `phone_number` is in the body.
+</ParamField>
+
+<ParamField body="phone_number" type="string" optional>
+  The phone number to verify. Minimum 10 characters, maximum 20.
+
+  **Required when `channel=sms`.** Also required for `purpose=phone_verification` even when `channel=email` — this is the phone number that will be saved to the user record after OTP verification succeeds.
+
+  Include the country code in E.164 format: `"+254712345678"`.
+</ParamField>
+
+---
+
+## Rate Limits
+
+| Limit | Value | Error when exceeded |
+|-------|-------|---------------------|
+| OTP expiry | 10 minutes | "No active OTP found. Please request a new code." |
+| Max failed verify attempts | 5 | "Too many failed attempts. Please request a new code." |
+| Resend cooldown | 60 seconds | "Resend cooldown active. Please wait 60 seconds." |
+| Max resends per OTP | 3 | "Maximum resend limit reached. Please try again later." |
+
+---
+
+## Examples
+
+<Tabs>
+  <Tab title="Email OTP for phone verification (most common)">
+    Send the code to the user's email. Store the phone number to be verified so it can be applied after the user enters the code.
+
+    ```bash
+    curl -X POST https://api.mdadda.com/api/v1/account/otp/send \
+      -H "Authorization: Bearer YOUR_JWT" \
+      -H "Content-Type: application/json" \
+      -d '{
+        "purpose": "phone_verification",
+        "channel": "email",
+        "phone_number": "+254712345678"
+      }'
+    ```
+
+    ```javascript
+    await fetch("https://api.mdadda.com/api/v1/account/otp/send", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        purpose: "phone_verification",
+        channel: "email",
+        phone_number: "+254712345678",
+      }),
+    });
+    ```
+
+    The code goes to the user's email. `phone_number` is stored in the OTP record for later use by `verify_otp`. After verification, `user.phone_number` is set to `"+254712345678"`.
+  </Tab>
+  <Tab title="SMS OTP for phone verification">
+    Send the code directly to the phone number being verified.
+
+    ```bash
+    curl -X POST https://api.mdadda.com/api/v1/account/otp/send \
+      -H "Authorization: Bearer YOUR_JWT" \
+      -H "Content-Type: application/json" \
+      -d '{
+        "purpose": "phone_verification",
+        "channel": "sms",
+        "phone_number": "+254712345678"
+      }'
+    ```
+
+    ```javascript
+    await fetch("https://api.mdadda.com/api/v1/account/otp/send", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        purpose: "phone_verification",
+        channel: "sms",
+        phone_number: "+254712345678",
+      }),
+    });
+    ```
+  </Tab>
+  <Tab title="Resend OTP">
+    Call the same send endpoint again. The service detects the existing active OTP and updates it instead of creating a new one.
+
+    ```bash
+    # Same request as the original send — the service handles resend logic
+    curl -X POST https://api.mdadda.com/api/v1/account/otp/send \
+      -H "Authorization: Bearer YOUR_JWT" \
+      -H "Content-Type: application/json" \
+      -d '{
+        "purpose": "phone_verification",
+        "channel": "email",
+        "phone_number": "+254712345678"
+      }'
+    ```
+
+    On success: a new code is delivered, `resend_count` increments, `last_resent_at` is updated.
+
+    If the cooldown is active (< 60 seconds since last send):
+
+    ```json
+    HTTP 400
+    {
+      "detail": "Resend cooldown active. Please wait 60 seconds."
+    }
+    ```
+  </Tab>
+  <Tab title="Login 2FA">
+    ```bash
+    curl -X POST https://api.mdadda.com/api/v1/account/otp/send \
+      -H "Authorization: Bearer YOUR_JWT" \
+      -H "Content-Type: application/json" \
+      -d '{"purpose": "login_2fa", "channel": "email"}'
+    ```
+
+    No `phone_number` needed for 2FA — the code goes to the user's registered email.
+  </Tab>
+</Tabs>
+
+### Success Response (200 OK)
+
+```json
+{
+  "message": "OTP sent successfully"
+}
+```
+
+---
+
+## Why Both Email and Phone Are Stored
+
+The `OTPVerification` record stores both `email` and `phone_number`:
+
+| Field | When stored | Why |
+|-------|------------|-----|
+| `email` | When `channel=email` | Stored so `verify_otp` can check the user's current email matches |
+| `phone_number` | Always when provided | Stored so `verify_otp` can set `user.phone_number` after successful phone verification |
+
+This design means you can send the code via email but still have the phone number captured for verification. This is the recommended pattern for phone verification: the user enters their phone number, receives an email OTP, and after entering the code, their phone is marked as verified.
+
+---
+
+## Full Phone Verification Flow
+
+```mermaid
+sequenceDiagram
+  participant Client
+  participant AFP API
+  participant Email
+
+  Client->>AFP API: POST /account/otp/send\n{purpose: "phone_verification", channel: "email", phone_number: "+254..."}
+  AFP API->>Email: Send code to user's email
+  AFP API-->>Client: 200 {"message": "OTP sent successfully"}
+
+  Client->>AFP API: POST /account/otp/verify\n{purpose: "phone_verification", code: "847291", phone_number: "+254..."}
+  AFP API-->>Client: 200 {user with is_phone_verified: true, phone_number: "+254..."}
+```
+
+<Steps>
+  <Step title="Call otp/send">
+    Include `purpose=phone_verification`, `channel=email` (or `sms`), and the `phone_number` to verify.
+  </Step>
+  <Step title="User enters the code">
+    The user receives the 6-digit code in their email (or SMS).
+  </Step>
+  <Step title="Call otp/verify">
+    Submit the code with `purpose=phone_verification`. Include `phone_number` to validate against the stored value.
+  </Step>
+  <Step title="User is phone-verified">
+    `user.is_phone_verified = true` and `user.phone_number` are set from the OTP record.
+  </Step>
+</Steps>
+
+---
+
+## OTP Security Model
+
+- The raw code is generated using `secrets.choice` — cryptographically secure, not `random.choice`
+- Only the SHA-256 hash of the code is stored in the database
+- A database breach does not expose OTP codes
+- The code is valid for exactly 10 minutes from creation (or last resend)
+- After 5 failed verification attempts, the OTP is permanently locked — a new one must be requested
+
+---
+
+## Errors
+
+| HTTP | `detail` | Cause |
+|------|----------|-------|
+| `400` | `An email address is required to send an email OTP.` | `channel=email` but user has no email |
+| `400` | `A phone number is required to send an SMS OTP.` | `channel=sms` but no `phone_number` in body |
+| `400` | `Resend cooldown active. Please wait 60 seconds.` | Less than 60 seconds since last send |
+| `400` | `Maximum resend limit reached. Please try again later.` | `resend_count >= 3` on active OTP |
+| `401` | Auth errors | Invalid/expired JWT |
+| `422` | Validation errors | `phone_number` too short, invalid `purpose` or `channel` value |

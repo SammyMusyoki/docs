@@ -1,0 +1,318 @@
+---
+title: "Verify OTP"
+description: "Verify a one-time password and apply purpose-specific side effects — phone verification sets is_phone_verified, password_reset marks the code for the reset step."
+openapi: "POST /api/v1/account/otp/verify"
+---
+
+## Overview
+
+Verifies a 6-digit OTP code submitted by the user. On success:
+- Marks the OTP record as consumed
+- Applies purpose-specific side effects (e.g., sets `is_phone_verified=true` for phone verification)
+
+On failure:
+- Increments the OTP's `attempts` counter
+- Returns `400 {"detail": "Invalid OTP."}`
+- After 5 failures, the OTP is permanently locked
+
+---
+
+## Service Logic
+
+<Steps>
+  <Step title="Load active OTP">
+    ```sql
+    SELECT * FROM account.otp_verifications
+    WHERE user_id = ?
+      AND purpose = ?
+      AND is_consumed = false
+      AND expires_at > now()
+    ORDER BY created_at DESC
+    LIMIT 1
+    ```
+
+    If no record found: raises "No active OTP found. Please request a new code."
+  </Step>
+  <Step title="Check attempt limit">
+    If `active_otp.attempts >= 5`: raises "Too many failed attempts. Please request a new code." The OTP is permanently locked regardless of the correct code.
+  </Step>
+  <Step title="Address validation">
+    Checks the address the code was sent to against what was stored at send time:
+
+    **For `channel=email`:**
+    Compares `active_otp.email` with `user.email` (from the authenticated session). If mismatch: increments `attempts`, raises "Invalid OTP."
+
+    **For `channel=sms`:**
+    Compares `active_otp.phone_number` with `body.phone_number`. If mismatch: increments `attempts`, raises "Invalid OTP."
+
+    This check prevents someone from sending an OTP to phone A and verifying on phone B (or with a different email).
+  </Step>
+  <Step title="Code validation">
+    ```python
+    submitted_hash = hashlib.sha256(body.code.encode()).hexdigest()
+    if submitted_hash != active_otp.otp_hash:
+        increment_attempts(active_otp)
+        raise "Invalid OTP."
+    ```
+
+    Wrong code increments `attempts`. After 5 wrong codes total (address mismatches + wrong codes combined), the OTP locks.
+  </Step>
+  <Step title="Mark consumed">
+    ```python
+    active_otp.is_consumed = True
+    active_otp.consumed_at = datetime.utcnow()
+    # save
+    ```
+
+    The OTP can only be consumed once. Attempting to verify again returns "No active OTP found."
+  </Step>
+  <Step title="Apply purpose-specific side effects">
+    **`phone_verification`:**
+    ```python
+    user.is_phone_verified = True
+    user.phone_number = active_otp.phone_number  # from OTP record, NOT from body
+    user.updated_at = datetime.utcnow()
+    # save user
+    AccountEvent(type="phone_verified")
+    ```
+
+    **`password_reset`:** No side effect. The OTP is consumed. The caller must immediately call `POST /account/password/reset` with the same email and code to set the new password.
+
+    **`login_2fa`:** No side effect. The OTP is consumed. The caller handles the next step.
+  </Step>
+</Steps>
+
+---
+
+## Request Body
+
+<ParamField body="purpose" type="string" default="phone_verification">
+  Must match the `purpose` used when calling `POST /account/otp/send`. One of: `phone_verification`, `password_reset`, `login_2fa`.
+</ParamField>
+
+<ParamField body="code" type="string" required>
+  The 6-digit code received by the user. Must be exactly 6 characters.
+</ParamField>
+
+<ParamField body="phone_number" type="string" optional>
+  Required when the OTP was sent via `channel=sms`, or when `purpose=phone_verification` to validate the phone being verified.
+
+  This is matched against `otp_verifications.phone_number` (stored at send time). If there is a mismatch, the attempt fails and `attempts` is incremented.
+</ParamField>
+
+---
+
+## Side Effects by Purpose
+
+| Purpose | On success |
+|---------|-----------|
+| `phone_verification` | Sets `user.is_phone_verified = true` and `user.phone_number` from OTP record. Logs `phone_verified` event. |
+| `password_reset` | Marks OTP consumed only. Caller calls `POST /account/password/reset` next. |
+| `login_2fa` | Marks OTP consumed only. Caller handles next step. |
+
+---
+
+## Examples
+
+<CodeGroup>
+```bash curl
+# Verify phone verification OTP (sent via email)
+curl -X POST https://api.mdadda.com/api/v1/account/otp/verify \
+  -H "Authorization: Bearer YOUR_JWT" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "purpose": "phone_verification",
+    "code": "847291",
+    "phone_number": "+254712345678"
+  }'
+
+# Verify OTP sent via SMS
+curl -X POST https://api.mdadda.com/api/v1/account/otp/verify \
+  -H "Authorization: Bearer YOUR_JWT" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "purpose": "phone_verification",
+    "code": "394751",
+    "phone_number": "+254712345678"
+  }'
+```
+
+```javascript JavaScript
+const response = await fetch(
+  "https://api.mdadda.com/api/v1/account/otp/verify",
+  {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      purpose: "phone_verification",
+      code: userEnteredCode,
+      phone_number: phoneNumber,
+    }),
+  }
+);
+
+if (!response.ok) {
+  const error = await response.json();
+
+  switch (error.detail) {
+    case "Invalid OTP.":
+      showError("The code you entered is incorrect. Please try again.");
+      break;
+    case "Too many failed attempts. Please request a new code.":
+      showError("Too many attempts. Please request a new code.");
+      navigateTo("/request-new-otp");
+      break;
+    case "No active OTP found. Please request a new code.":
+      showError("Your code has expired. Please request a new one.");
+      navigateTo("/request-new-otp");
+      break;
+    default:
+      showError(error.detail);
+  }
+} else {
+  const user = await response.json();
+  console.log("Phone verified:", user.is_phone_verified); // true
+  console.log("Phone number:", user.phone_number);
+}
+```
+
+```python Python
+import httpx
+
+response = httpx.post(
+    "https://api.mdadda.com/api/v1/account/otp/verify",
+    headers={
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json",
+    },
+    json={
+        "purpose": "phone_verification",
+        "code": "847291",
+        "phone_number": "+254712345678",
+    },
+)
+
+if response.status_code == 400:
+    print("OTP error:", response.json()["detail"])
+else:
+    user = response.json()
+    print(f"Phone verified: {user['is_phone_verified']}")
+    print(f"Phone number: {user['phone_number']}")
+```
+</CodeGroup>
+
+### Success Response — phone_verification (200 OK)
+
+```json
+{
+  "id": "018f2e1a-2b3c-7d4e-8f9a-0b1c2d3e4f5a",
+  "email": "ada@example.com",
+  "first_name": "Ada",
+  "last_name": "Lovelace",
+  "role": "house_holder",
+  "is_active": true,
+  "is_email_verified": true,
+  "is_phone_verified": true,
+  "phone_number": "+254712345678",
+  "updated_at": "2024-06-01T10:45:00Z"
+}
+```
+
+`is_phone_verified` is now `true` and `phone_number` is set.
+
+### Success Response — password_reset (200 OK)
+
+```json
+{
+  "message": "OTP verified. Proceed to reset your password."
+}
+```
+
+No user object — proceed to `POST /account/password/reset` immediately.
+
+---
+
+## Address Validation — Why It Matters
+
+### Why email is NOT in the request body
+
+Email is taken from the authenticated user's JWT → DB record. You cannot submit a code on behalf of another user's email. The address check uses `user.email` from the current session.
+
+### Why phone_number IS in the request body for SMS
+
+The API needs to compare the phone number provided at verify time against what was stored at send time. This prevents the following attack:
+
+```
+1. Attacker sends OTP to their own phone: +254 700 000 000
+2. Attacker intercepts or guesses the code
+3. Attacker submits the code claiming it's for: +254 711 111 111
+```
+
+By requiring `phone_number` in the verify body and matching it against the stored value, this substitution attack fails at step 3.
+
+### Why `user.phone_number` is set from the OTP record, not the body
+
+After successful verification:
+```python
+user.phone_number = active_otp.phone_number  # from DB record
+# NOT: user.phone_number = body.phone_number
+```
+
+This prevents a race condition where a different phone number is submitted in the verify body than the one that was verified. The number that was actually validated (stored at send time) is the one set on the user.
+
+---
+
+## Password Reset Flow with OTP
+
+`password_reset` purpose leaves the OTP consumed but takes no other action. Your next step must be `POST /account/password/reset`:
+
+```javascript
+// Step 1: Send OTP
+await fetch("https://api.mdadda.com/api/v1/account/otp/send", {
+  method: "POST",
+  headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+  body: JSON.stringify({ purpose: "password_reset", channel: "email" }),
+});
+
+// Step 2: User enters code
+const code = getUserInput();
+
+// Step 3: Verify OTP
+const verifyResponse = await fetch("https://api.mdadda.com/api/v1/account/otp/verify", {
+  method: "POST",
+  headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+  body: JSON.stringify({ purpose: "password_reset", code }),
+});
+
+if (verifyResponse.ok) {
+  // Step 4: Reset password
+  await fetch("https://api.mdadda.com/api/v1/account/password/reset", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      email: userEmail,
+      code,               // same code
+      new_password: newPassword,
+    }),
+  });
+}
+```
+
+<Note>
+For the unauthenticated password reset flow (when the user cannot log in), use `POST /account/password/reset-request` instead of `POST /account/otp/send`. It handles the same OTP generation without requiring a JWT.
+</Note>
+
+---
+
+## Errors
+
+| HTTP | `detail` | Cause |
+|------|----------|-------|
+| `400` | `No active OTP found. Please request a new code.` | No unexpired, unconsumed OTP for this user+purpose |
+| `400` | `Too many failed attempts. Please request a new code.` | `attempts >= 5` — OTP is locked |
+| `400` | `Invalid OTP.` | Wrong code, or address mismatch (email or phone) |
+| `401` | Auth errors | Invalid/expired JWT |
+| `422` | Validation errors | `code` not exactly 6 chars, invalid `purpose` |
